@@ -1,0 +1,249 @@
+using System.Diagnostics;
+using System.Text.Json;
+using Azdo.WorkItems;
+
+internal static class FlowCommands
+{
+    public static async Task<int> RunAsync(string command, Options options)
+    {
+        var reference = WorkItemReference.Parse(options.Positional[0]);
+        var o = BuildOptions(options);
+        var paths = new WorkspacePaths(o.RepoDir, reference.Id);
+        var isCopilot = o.Agent.Trim().Equals("copilot", StringComparison.OrdinalIgnoreCase);
+        var explicitAuto = string.Equals(o.Model, "auto", StringComparison.OrdinalIgnoreCase);
+        var useAuto = command is "fix" or "verify" or "run" && isCopilot && (o.Model is null || explicitAuto);
+        var assess = !options.Flags.Contains("no-assess");
+        if (options.Flags.Contains("assess") && (!useAuto || !assess))
+            throw new ArgumentException("--assess requires automatic Copilot routing and cannot be combined with --no-assess.");
+        if (explicitAuto && !isCopilot)
+            throw new ArgumentException("--model auto is supported only with --agent copilot.");
+        if (isCopilot && string.Equals(o.Model, "default", StringComparison.OrdinalIgnoreCase))
+            o = o with { Model = null };
+        var requestedRun = options.Get("run-id");
+        var preview = options.Flags.Contains("preview");
+        var cleanLocal = options.Flags.Contains("clean-local");
+        if ((command != "post" && (preview || cleanLocal)) || (preview && cleanLocal))
+            throw new ArgumentException("Use --preview or --clean-local with 'post', not both.");
+        if (requestedRun is not null && command is not ("post" or "review"))
+            throw new ArgumentException("--run-id is only for 'post' or 'review'.");
+
+        var usageDir = command is "fix" or "verify" or "run"
+            && isCopilot
+            && !options.Flags.Contains("no-usage")
+                ? Path.Combine(paths.UsageDir, $"{DateTimeOffset.UtcNow:yyyyMMddTHHmmssfffZ}-{Guid.NewGuid():N}-{command}")
+                : null;
+        var trackingStarted = false;
+
+        string? routingMarkdown = null;
+        (string FixTier, string VerifyTier)? tiers = null;
+        ModelRouter? router = null;
+        ModelTiers? modelTiers = null;
+
+        async Task<ModelDecision> SelectModelAsync(string name)
+        {
+            if (!useAuto)
+                return new(o.Model, o.Model is null ? "Agent default." : "Explicit --model override.");
+
+            if (routingMarkdown is null)
+            {
+                if (!File.Exists(paths.Markdown))
+                    throw new InvalidOperationException($"{paths.Markdown} not found. Run 'azdo-wi get' first.");
+                routingMarkdown = File.ReadAllText(paths.Markdown);
+                modelTiers = await CopilotModelDiscovery.ResolveAsync();
+                router = new ModelRouter(modelTiers.Economy, modelTiers.Standard);
+                Console.Error.WriteLine($"Copilot model tiers ({modelTiers.Basis}): economy={modelTiers.Economy}, standard={modelTiers.Standard}");
+                var assessFix = command != "verify" && router.Route("fix", routingMarkdown, o.StartCommand).CanAssess;
+                var assessVerify = command != "fix" && router.Route("verify", routingMarkdown, o.StartCommand).CanAssess;
+                if (assess && modelTiers.Economy != modelTiers.Standard && (assessFix || assessVerify))
+                {
+                    var assessment = router.AssessmentModel;
+                    Console.Error.WriteLine($"== assess == ({assessment.RequestedModel})");
+                    try
+                    {
+                        tiers = await AgentRunner.AssessAsync(
+                            router.AssessmentPrompt(routingMarkdown, assessFix, assessVerify),
+                            assessment.RequestedModel!, Track("assess", assessment));
+                    }
+                    catch (Exception ex) when (ex is FormatException or InvalidOperationException or
+                        IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+                    {
+                        Console.Error.WriteLine($"Warning: assessment failed; using local model selection. {ex.Message}");
+                    }
+                }
+            }
+            var route = router!.Route(name, routingMarkdown, o.StartCommand);
+            var decision = router.ApplyAssessment(route, name == "fix" ? tiers?.FixTier : tiers?.VerifyTier);
+            return decision with { Reason = $"{decision.Reason} Model tiers: {modelTiers!.Basis}." };
+        }
+
+        string? Track(string name, ModelDecision decision)
+        {
+            if (usageDir is null)
+                return null;
+
+            try
+            {
+                Directory.CreateDirectory(usageDir);
+                trackingStarted = true;
+                File.WriteAllText(Path.Combine(usageDir, $"{name}.model.json"), JsonSerializer.Serialize(decision));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Console.Error.WriteLine($"Warning: cannot record usage in '{usageDir}': {ex.Message}");
+                return null;
+            }
+
+            return Path.Combine(usageDir, $"{name}.json");
+        }
+
+        Task<int> AgentStep(string name, Func<WorkflowOptions, Task<int>> action) => Step(name, async () =>
+        {
+            var decision = await SelectModelAsync(name);
+            if (isCopilot)
+                Console.Error.WriteLine($"Model for {name}: {decision.RequestedModel ?? "Copilot default"} ({decision.Reason})");
+            return await action(o with { Model = decision.RequestedModel, UsageOutputFile = Track(name, decision) });
+        });
+
+        Task<int> Fix() => AgentStep("fix", stepOptions => Workflow.FixAsync(reference.Id, stepOptions));
+        WorkspacePaths? verification = null;
+        Task<int> Verify()
+        {
+            if (string.IsNullOrWhiteSpace(o.AppUrl))
+                throw new ArgumentException("--app-url is required to verify in the browser.");
+            verification = paths.CreateRun();
+            Console.Error.WriteLine($"Verification run: {verification.RunId}");
+            Console.Error.WriteLine($"Test report: {verification.TestReport}");
+            return AgentStep("verify", stepOptions => Workflow.VerifyAsync(
+                reference.Id, stepOptions with { RunId = verification.RunId }));
+        }
+
+        try
+        {
+            switch (command)
+            {
+                case "fix":
+                    await GetStepAsync(reference, o);
+                    return await Fix();
+                case "verify":
+                    return await Verify();
+                case "review":
+                    var review = paths.ResolveRun(requestedRun, required: false);
+                    await Workflow.ReviewAsync(reference.Id, o with { RunId = review.RunId });
+                    Console.Error.WriteLine($"Review: {review.Review}");
+                    return 0;
+                case "post":
+                    var run = paths.ResolveRun(requestedRun, required: true);
+                    if (preview)
+                    {
+                        var orgUrl = AzdoClientFactory.Create(reference.OrgUrl, o.OrgOverride).OrgUrl;
+                        Console.WriteLine(ReviewPoster.Preview(run, orgUrl));
+                        return 0;
+                    }
+                    return await PostStepAsync(reference, o with { RunId = run.RunId }, cleanLocal);
+                default:
+                    return await RunAllAsync(reference, o, options.Flags.Contains("post"), Fix, Verify, () => verification!);
+            }
+        }
+        finally
+        {
+            if (trackingStarted && usageDir is not null)
+                UsageCommands.PrintRun(Console.Error, CopilotUsage.ReadRun(usageDir, command));
+        }
+    }
+
+    private static async Task<int> RunAllAsync(WorkItemReference reference, WorkflowOptions o, bool post,
+        Func<Task<int>> fix, Func<Task<int>> verify, Func<WorkspacePaths> verification)
+    {
+        if (string.IsNullOrWhiteSpace(o.AppUrl))
+        {
+            throw new ArgumentException("'run' needs --app-url (the URL of the app to test in the browser).");
+        }
+
+        await GetStepAsync(reference, o);
+        if (await fix() != 0)
+        {
+            return 1;
+        }
+
+        // A failed test run must not lose the fix: continue to the review either way.
+        var verifyCode = await verify();
+        var paths = verification();
+        o = o with { RunId = paths.RunId };
+        await Workflow.ReviewAsync(reference.Id, o);
+        Console.Error.WriteLine($"Review: {paths.Review}");
+        if (post)
+        {
+            await PostStepAsync(reference, o);
+        }
+
+        return verifyCode;
+    }
+
+    public static async Task<int> LoginAsync(Options options)
+    {
+        var url = options.Get("url") ?? throw new ArgumentException("--url is required.");
+        var profile = BrowserSession.ProfileDir;
+        Directory.CreateDirectory(profile);
+        Console.Error.WriteLine($"Opening Edge with profile {profile}.");
+        Console.Error.WriteLine("Sign in (approve MFA on your phone, choose 'Stay signed in'), then close the window.");
+        var startInfo = new ProcessStartInfo("msedge")
+        {
+            UseShellExecute = true,
+            ArgumentList = { $"--user-data-dir={profile}", "--no-first-run", url },
+        };
+        using var process = Process.Start(startInfo)
+            ?? throw new InvalidOperationException("Could not start Microsoft Edge.");
+        await process.WaitForExitAsync();
+        return 0;
+    }
+
+    private static async Task GetStepAsync(WorkItemReference reference, WorkflowOptions o)
+    {
+        Console.Error.WriteLine("== get ==");
+        var export = await Workflow.GetAsync(reference, o);
+        Console.Error.WriteLine($"Saved: {export.MarkdownPath}");
+    }
+
+    private static async Task<int> PostStepAsync(WorkItemReference reference, WorkflowOptions o, bool cleanLocal = false)
+    {
+        Console.Error.WriteLine("== post ==");
+        var result = await Workflow.PostAsync(reference, o, cleanLocal);
+        Console.Error.WriteLine($"Work item #{reference.Id}: comment #{result.CommentId}, "
+            + $"{result.Attachments} attachment(s), run {result.RunId}, {result.FilesRemoved} local file(s) removed.");
+        return 0;
+    }
+
+    private static async Task<int> Step(string name, Func<Task<int>> action)
+    {
+        Console.Error.WriteLine($"== {name} ==");
+        var code = await action();
+        if (code != 0)
+        {
+            Console.Error.WriteLine($"Step '{name}' exited with code {code}.");
+        }
+
+        return code;
+    }
+
+    private static WorkflowOptions BuildOptions(Options options)
+    {
+        var mode = options.Get("mode") switch
+        {
+            null or "both" => EvidenceMode.Both,
+            "video" => EvidenceMode.Video,
+            "screenshot" => EvidenceMode.Screenshot,
+            var other => throw new ArgumentException($"--mode must be video, screenshot or both, not '{other}'."),
+        };
+        return new WorkflowOptions(
+            Path.GetFullPath(options.Get("repo") ?? Directory.GetCurrentDirectory()),
+            AgentRunner.ResolveAgent(options.Get("agent")),
+            options.Get("model"),
+            options.Get("lang") ?? "Vietnamese",
+            options.Get("app-url"),
+            options.Get("start"),
+            mode,
+            options.Flags.Contains("headless"),
+            options.Get("org"),
+            AllowDevData: options.Flags.Contains("allow-dev-data"));
+    }
+}

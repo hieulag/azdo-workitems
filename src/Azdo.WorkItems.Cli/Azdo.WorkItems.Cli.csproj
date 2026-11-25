@@ -1,0 +1,21 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\Azdo.WorkItems.Core\Azdo.WorkItems.Core.csproj" />
+    <PackageReference Include="Microsoft.Copilot.SDK" Version="2.0.2" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <PackAsTool>true</PackAsTool>
+    <CopilotSkipCliDownload>true</CopilotSkipCliDownload>
+    <ToolCommandName>azdo-wi</ToolCommandName>
+    <PackageId>Azdo.WorkItems.Cli</PackageId>
+    <Description>Fetch Azure DevOps work items as Markdown for AI-assisted development.</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+  </PropertyGroup>
+
+</Project>

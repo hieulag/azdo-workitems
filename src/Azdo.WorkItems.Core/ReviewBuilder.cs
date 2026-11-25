@@ -1,0 +1,103 @@
+using System.Diagnostics;
+using System.Text;
+
+namespace Azdo.WorkItems;
+
+// Combines the agent's explanation, the browser test report, the evidence files and the git diff into one review.md.
+public static class ReviewBuilder
+{
+    private const int MaxDiffChars = 200_000;
+    private static readonly string[] Excluded = [":(exclude).workitems"];
+
+    public static async Task<string> BuildAsync(WorkspacePaths p, CancellationToken ct = default)
+    {
+        var stat = await GitAsync(p.RepoDir, ["diff", "HEAD", "--stat", "--", ".", .. Excluded], ct);
+        var diff = await GitAsync(p.RepoDir, ["diff", "HEAD", "--", ".", .. Excluded], ct);
+        var untracked = await GitAsync(
+            p.RepoDir, ["ls-files", "--others", "--exclude-standard", "--", ".", .. Excluded], ct);
+
+        var sb = new StringBuilder();
+        sb.AppendLine($"# Review - work item #{p.Id}").AppendLine();
+        AppendFile(sb, "Explanation", p.Summary, "_No summary.md was written by the agent._");
+        AppendFile(sb, "Browser test report", p.TestReport, "_No browser test was run._");
+
+        sb.AppendLine("## Evidence").AppendLine();
+        var evidence = ListEvidence(p);
+        if (evidence.Count == 0)
+        {
+            sb.AppendLine("_No videos or screenshots._");
+        }
+
+        foreach (var file in evidence)
+        {
+            var rel = Path.GetRelativePath(p.RunDir, file).Replace('\\', '/');
+            sb.AppendLine(IsImage(file) ? $"![{Path.GetFileName(file)}]({rel})" : $"- [{rel}]({rel})");
+        }
+
+        sb.AppendLine().AppendLine("## Changed files").AppendLine();
+        sb.AppendLine(stat.Trim().Length == 0 && untracked.Trim().Length == 0
+            ? "_No changes in the working tree._"
+            : "```").Append(stat.Trim().Length == 0 ? "" : stat);
+        if (untracked.Trim().Length > 0)
+        {
+            sb.AppendLine("New (untracked) files:").Append(untracked);
+        }
+
+        if (stat.Trim().Length > 0 || untracked.Trim().Length > 0)
+        {
+            sb.AppendLine("```");
+        }
+
+        sb.AppendLine().AppendLine("## Diff").AppendLine().AppendLine("```diff");
+        sb.AppendLine(diff.Length > MaxDiffChars ? diff[..MaxDiffChars] + "\n... (truncated)" : diff.TrimEnd());
+        sb.AppendLine("```");
+
+        Directory.CreateDirectory(p.RunDir);
+        await File.WriteAllTextAsync(p.Review, sb.ToString(), ct);
+        return sb.ToString();
+    }
+
+    public static IReadOnlyList<string> ListEvidence(WorkspacePaths p) =>
+        Directory.Exists(p.Evidence)
+            ? Directory.EnumerateFiles(p.Evidence, "*", SearchOption.AllDirectories)
+                .Where(f => Path.GetExtension(f).ToLowerInvariant() is ".webm" or ".mp4" or ".png" or ".jpg" or ".jpeg")
+                .Order().ToList()
+            : [];
+
+    private static bool IsImage(string file) =>
+        Path.GetExtension(file).ToLowerInvariant() is ".png" or ".jpg" or ".jpeg";
+
+    private static void AppendFile(StringBuilder sb, string title, string path, string fallback)
+    {
+        sb.AppendLine($"## {title}").AppendLine();
+        sb.AppendLine(File.Exists(path) ? File.ReadAllText(path).Trim() : fallback).AppendLine();
+    }
+
+    private static async Task<string> GitAsync(string repo, IEnumerable<string> args, CancellationToken ct)
+    {
+        var startInfo = new ProcessStartInfo("git")
+        {
+            WorkingDirectory = repo,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            StandardOutputEncoding = Encoding.UTF8,
+        };
+        foreach (var arg in args)
+        {
+            startInfo.ArgumentList.Add(arg);
+        }
+
+        using var process = Process.Start(startInfo)
+            ?? throw new InvalidOperationException("Could not start git.");
+        var output = process.StandardOutput.ReadToEndAsync(ct);
+        var error = process.StandardError.ReadToEndAsync(ct);
+        await process.WaitForExitAsync(ct);
+        if (process.ExitCode != 0)
+        {
+            throw new InvalidOperationException($"git {string.Join(' ', args.Take(2))} failed: {(await error).Trim()}");
+        }
+
+        return await output;
+    }
+}
