@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using AngleSharp.Html.Parser;
 
 namespace Azdo.WorkItems;
 
@@ -11,9 +12,13 @@ public record ReviewPublication(string RunId, int CommentId, int Attachments, in
 
 public static class ReviewPoster
 {
-    public static string Preview(WorkspacePaths paths, string orgUrl)
+    // Azure DevOps rejects work item attachments of 60 MB or more (TF237082).
+    private const long MaxAttachmentBytes = 59L * 1024 * 1024;
+    private const string CompressedSuffix = ".compressed.webm";
+
+    public static string Preview(WorkspacePaths paths, string orgUrl, IVideoCompressor? compressor = null)
     {
-        var state = Load(paths, orgUrl);
+        var state = Load(paths, orgUrl, compressor ?? new FfmpegVideoCompressor());
         var files = string.Join(Environment.NewLine, state.Files.Select(f =>
             $"- {f.RelativePath} ({f.Bytes:N0} bytes){(f.Url is null ? "" : " [uploaded]")}"));
         return $"Work item #{paths.Id} ({orgUrl}) | Run: {paths.RunId}\n"
@@ -22,11 +27,12 @@ public static class ReviewPoster
     }
 
     public static async Task<ReviewPublication> PostAsync(
-        AzdoClient client, WorkspacePaths paths, bool cleanLocal, CancellationToken ct = default)
+        AzdoClient client, WorkspacePaths paths, bool cleanLocal, CancellationToken ct = default,
+        IVideoCompressor? compressor = null)
     {
         var lockPath = SafePath(paths, "publication.lock");
         using var publicationLock = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-        var state = Load(paths, client.OrgUrl);
+        var state = Load(paths, client.OrgUrl, compressor ?? new FfmpegVideoCompressor());
         Save(paths, state);
         var marker = $"azdo-wi run {paths.RunId}";
         var item = await client.GetWorkItemAsync(paths.Id, ct);
@@ -46,7 +52,7 @@ public static class ReviewPoster
                     Save(paths, state);
                 }
                 ValidateUrl(client, file.Url);
-                if (!IsLinked(item, file.Url))
+                if (!IsLinked(client, item, GetAttachmentId(client, file.Url)))
                     await client.LinkAttachmentAsync(paths.Id, file.Url, marker, ct);
             }
 
@@ -66,14 +72,24 @@ public static class ReviewPoster
         {
             var comment = await client.GetCommentAsync(project, paths.Id, state.CommentId.Value, ct);
             item = await client.GetWorkItemAsync(paths.Id, ct);
-            var commentText = WebUtility.HtmlDecode(comment["text"]?.GetValue<string>()) ?? "";
+            var commentHtml = comment["text"]?.GetValue<string>() ?? "";
             if (AzdoClient.CommentId(comment) != state.CommentId ||
                 comment["isDeleted"]?.GetValue<bool>() == true ||
-                !commentText.Contains(marker, StringComparison.Ordinal) ||
-                state.Files.Any(f => f.Url is null || !client.IsOrgUrl(f.Url) || !IsLinked(item, f.Url) ||
-                    !commentText.Contains(f.Url, StringComparison.OrdinalIgnoreCase)))
+                !WebUtility.HtmlDecode(commentHtml).Contains(marker, StringComparison.Ordinal))
             {
-                throw new InvalidOperationException("Could not verify the remote comment and attachments. Local files were kept.");
+                throw new InvalidOperationException($"Could not verify comment #{state.CommentId} for this run. Local files were kept.");
+            }
+
+            using var document = new HtmlParser().ParseDocument(commentHtml);
+            var commentAttachments = document.QuerySelectorAll("a[href]")
+                .Select(link => GetAttachmentId(client, link.GetAttribute("href"))).ToHashSet();
+            foreach (var file in state.Files)
+            {
+                var id = GetAttachmentId(client, file.Url);
+                if (!IsLinked(client, item, id))
+                    throw new InvalidOperationException($"Could not verify the work item attachment for '{file.RelativePath}'. Local files were kept.");
+                if (!commentAttachments.Contains(id))
+                    throw new InvalidOperationException($"Could not verify the link in comment #{state.CommentId} for '{file.RelativePath}'. Local files were kept.");
             }
 
             var toDelete = state.Files.Select(f => (File: f, Path: SafePath(paths, f.RelativePath)))
@@ -85,22 +101,50 @@ public static class ReviewPoster
                 File.Delete(file.Path);
                 removed++;
             }
+
+            foreach (var original in state.Files.Select(f => f.Original).OfType<string>())
+            {
+                var path = SafePath(paths, original);
+                if (File.Exists(path))
+                {
+                    File.Delete(path);
+                    removed++;
+                }
+            }
         }
 
         return new(paths.RunId!, state.CommentId.Value, state.Files.Count, removed);
     }
 
-    private static bool IsLinked(JsonNode item, string url) =>
-        item["relations"]?.AsArray().Any(relation => relation?["rel"]?.ToString() == "AttachedFile" &&
-            relation["url"]?.ToString().Equals(url, StringComparison.OrdinalIgnoreCase) == true) == true;
+    private static bool IsLinked(AzdoClient client, JsonNode item, Guid? attachmentId) =>
+        attachmentId.HasValue && item["relations"]?.AsArray().Any(relation =>
+            relation?["rel"]?.ToString() == "AttachedFile" &&
+            GetAttachmentId(client, relation["url"]?.ToString()) == attachmentId) == true;
+
+    private static Guid? GetAttachmentId(AzdoClient client, string? url)
+    {
+        if (url is null || !Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
+            !uri.IsDefaultPort || uri.UserInfo.Length != 0 || !client.IsOrgUrl(url))
+            return null;
+
+        var path = uri.AbsolutePath.Split('/');
+        var scopeSegments = path.Length - 5 - (uri.Host.Equals("dev.azure.com", StringComparison.OrdinalIgnoreCase) ? 1 : 0);
+        if (scopeSegments is not (0 or 1) ||
+            !path[^4].Equals("_apis", StringComparison.OrdinalIgnoreCase) ||
+            !path[^3].Equals("wit", StringComparison.OrdinalIgnoreCase) ||
+            !path[^2].Equals("attachments", StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        return Guid.TryParseExact(path[^1], "D", out var id) ? id : null;
+    }
 
     private static void ValidateUrl(AzdoClient client, string url)
     {
-        if (!client.IsOrgUrl(url))
-            throw new InvalidOperationException("Attachment URL does not belong to the work item's organization.");
+        if (!GetAttachmentId(client, url).HasValue)
+            throw new InvalidOperationException("Invalid attachment URL for the work item's organization.");
     }
 
-    private static PublicationState Load(WorkspacePaths paths, string orgUrl)
+    private static PublicationState Load(WorkspacePaths paths, string orgUrl, IVideoCompressor compressor)
     {
         var statePath = SafePath(paths, "publication.json");
         if (File.Exists(statePath))
@@ -110,6 +154,9 @@ public static class ReviewPoster
             if (state.WorkItemId != paths.Id || state.RunId != paths.RunId ||
                 !string.Equals(state.OrgUrl, orgUrl, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException($"This run is already bound to work item #{state.WorkItemId} at {state.OrgUrl}.");
+            if (state.CommentId is null)
+                PrepareVideoForUpload(paths, state, compressor,
+                    discover: state.SkippedVideoBytes is not null && state.Files.All(f => f.Kind != "video"));
             return state;
         }
 
@@ -136,13 +183,70 @@ public static class ReviewPoster
             .OrderBy(f => f.Number).ThenBy(f => f.Path, StringComparer.Ordinal)
             .Take(6)
             .Select(f => MakeFile(paths, f.Path, "step", f.Number)).ToList();
-        var video = evidence.Where(f => Path.GetExtension(f).ToLowerInvariant() is ".webm" or ".mp4")
-            .OrderByDescending(f => new FileInfo(f).Length).ThenBy(f => f, StringComparer.Ordinal).FirstOrDefault();
-        if (video is not null)
-            steps.Add(MakeFile(paths, video, "video", null));
         steps.Add(MakeFile(paths, report, "report", null));
-        return new PublicationState(orgUrl, paths.Id, paths.RunId!, result, Field("Summary"),
+        if (steps.FirstOrDefault(f => f.Bytes > MaxAttachmentBytes) is { } tooLarge)
+            throw new InvalidOperationException(OversizeMessage(tooLarge));
+        var created = new PublicationState(orgUrl, paths.Id, paths.RunId!, result, Field("Summary"),
             Field("Not tested"), Field("Test data"), steps);
+        PrepareVideoForUpload(paths, created, compressor, discover: true);
+        return created;
+    }
+
+    // Picks the largest video; one over the Azure DevOps limit is re-encoded smaller instead of being dropped.
+    private static void PrepareVideoForUpload(
+        WorkspacePaths paths, PublicationState state, IVideoCompressor compressor, bool discover)
+    {
+        var existing = state.Files.FirstOrDefault(f => f.Kind == "video" && f.Url is null && f.Bytes > MaxAttachmentBytes);
+        if (state.Files.Any(f => f.Kind != "video" && f.Url is null && f.Bytes > MaxAttachmentBytes))
+            throw new InvalidOperationException(OversizeMessage(state.Files.First(f => f.Kind != "video" && f.Bytes > MaxAttachmentBytes)));
+        if (existing is null && !discover)
+            return;
+
+        string[] candidates = existing is not null
+            ? [SafePath(paths, existing.RelativePath)]
+            : Directory.EnumerateFiles(SafePath(paths, "evidence"), "*", new EnumerationOptions
+            {
+                RecurseSubdirectories = true,
+                AttributesToSkip = FileAttributes.ReparsePoint,
+            }).Where(f => Path.GetExtension(f).ToLowerInvariant() is ".webm" or ".mp4" &&
+                !f.EndsWith(CompressedSuffix, StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(f => new FileInfo(f).Length).ThenBy(f => f, StringComparer.Ordinal).ToArray();
+
+        var index = existing is null ? state.Files.Count - 1 : state.Files.IndexOf(existing);
+        if (existing is not null)
+            state.Files.RemoveAt(index);
+        state.SkippedVideoBytes = null;
+        if (candidates.Length == 0 || !File.Exists(candidates[0]))
+            return;
+
+        var source = candidates[0];
+        var sourceBytes = new FileInfo(source).Length;
+        PublicationFile? video = null;
+        if (sourceBytes <= MaxAttachmentBytes)
+        {
+            video = MakeFile(paths, source, "video", null);
+        }
+        else
+        {
+            var target = Path.Combine(Path.GetDirectoryName(source)!, Path.GetFileNameWithoutExtension(source) + CompressedSuffix);
+            var reusable = File.Exists(target) && new FileInfo(target).Length <= MaxAttachmentBytes &&
+                File.GetLastWriteTimeUtc(target) >= File.GetLastWriteTimeUtc(source);
+            if (reusable || compressor.TryCompress(source, SafePath(paths, Path.GetRelativePath(paths.RunDir, target)), MaxAttachmentBytes))
+            {
+                video = MakeFile(paths, target, "video", null);
+                video.Original = Path.GetRelativePath(paths.RunDir, source);
+                video.OriginalBytes = sourceBytes;
+            }
+            else if (candidates.Skip(1).FirstOrDefault(f => new FileInfo(f).Length <= MaxAttachmentBytes) is { } smaller)
+            {
+                video = MakeFile(paths, smaller, "video", null);
+            }
+        }
+
+        if (video is null)
+            state.SkippedVideoBytes = sourceBytes;
+        else
+            state.Files.Insert(Math.Clamp(index, 0, state.Files.Count), video);
     }
 
     private static string Render(WorkspacePaths p, PublicationState state, bool html)
@@ -170,7 +274,11 @@ public static class ReviewPoster
         {
             var link = Link(file, file.Kind == "video" ? "Video" : "Báo cáo kiểm thử");
             sb.AppendLine(html ? $"<p>{link}</p>" : link);
+            if (file.OriginalBytes is long original)
+                Line("Ghi chú video:", $"đã nén từ {original / 1024 / 1024} MB để đính kèm được lên Azure DevOps.");
         }
+        if (state.SkippedVideoBytes is long skipped)
+            Line("Video:", $"không đính kèm vì {skipped / 1024 / 1024} MB vượt giới hạn tệp đính kèm của Azure DevOps và không nén được (cần ffmpeg).");
         Line("Lượt:", $"azdo-wi run {p.RunId}");
         return sb.ToString();
     }
@@ -189,6 +297,9 @@ public static class ReviewPoster
         using var file = File.OpenRead(SafePath(paths, relative));
         return new(relative, kind, step, file.Length, Convert.ToHexString(SHA256.HashData(file)));
     }
+
+    private static string OversizeMessage(PublicationFile file) =>
+        $"'{file.RelativePath}' is {file.Bytes / 1024 / 1024} MB; Azure DevOps rejects attachments of 60 MB or more. Nothing was published.";
 
     private static void EnsureUnchanged(string path, PublicationFile expected)
     {
@@ -226,11 +337,14 @@ public static class ReviewPoster
         string NotTested, string TestData, List<PublicationFile> Files)
     {
         public bool CommentAttempted { get; set; }
+        public long? SkippedVideoBytes { get; set; }
         public int? CommentId { get; set; }
     }
 
     private sealed record PublicationFile(string RelativePath, string Kind, int? Step, long Bytes, string Sha256)
     {
         public string? Url { get; set; }
+        public string? Original { get; set; }
+        public long? OriginalBytes { get; set; }
     }
 }

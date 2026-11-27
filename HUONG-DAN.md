@@ -164,7 +164,7 @@ Quy trình khuyến nghị lần đầu với một khách hàng:
    azdo-wi post "<url task>" --run-id "<run-id>" --clean-local
    ```
 
-   Một comment chứa kết quả `PASS`/`FAIL`/`BLOCKED`, các ảnh `step-N-*` theo thứ tự số (tối đa 6), một video và `test-report.md`. Không đăng `review.md`, diff, log, trace hoặc thống kê token. Tool xác nhận comment và các link đính kèm trước khi xóa đúng những bản local đã đăng; file không đăng và các lượt khác vẫn nguyên. Chạy lại cùng Run ID dùng biên nhận để tiếp tục hoặc dọn file mà không đăng lại. Không tự nhập ảnh/video từ thư mục cũ của bản trước.
+   Một comment chứa kết quả `PASS`/`FAIL`/`BLOCKED`, các ảnh `step-N-*` theo thứ tự số (tối đa 6), một video và `test-report.md`. Video từ 59 MB trở lên được nén lại bằng `ffmpeg` (cần có trong `PATH` hoặc đặt biến `AZDO_FFMPEG`) để đính kèm được lên Azure DevOps (giới hạn 60 MB). Bản nén nằm cạnh video gốc; comment ghi chú đã nén, và `--clean-local` xóa cả hai. Nếu không có `ffmpeg` hoặc nén thất bại, video bị bỏ qua, comment ghi rõ điều này và file gốc vẫn nằm lại local. Không đăng `review.md`, diff, log, trace hoặc thống kê token. Trước khi xóa bản local, tool xác nhận từng file theo ID đính kèm trong cùng tổ chức Azure DevOps, cả trên work item lẫn trong comment. Nếu không xác minh được, tool giữ nguyên file local. Chạy lại cùng Run ID dùng biên nhận để tiếp tục hoặc dọn file mà không đăng lại. Không tự nhập ảnh/video từ thư mục cũ của bản trước.
 
 Ghi chú:
 
@@ -236,6 +236,7 @@ Chạy lần lượt:
 | `Organization unknown` | Dán URL đầy đủ, hoặc thêm `--org`, hoặc đặt `AZDO_ORG_URL` |
 | `az` không tìm thấy | Cài Azure CLI, hoặc dùng `AZDO_PAT` |
 | `No authentication information found` ngay sau `== verify ==` hoặc `== fix ==` | Copilot CLI chưa xác thực GitHub. Mở `copilot`, nhập `/login`, rồi chạy lại lệnh `azdo-wi` từ repo đích. Không cần chạy lại `azdo-wi login` để sửa lỗi này. |
+| `could not be converted to System.DateTimeOffset. Path: $.timestamp` ngay sau `== fix ==` hoặc `== verify ==` | Có thể bản GitHub Copilot CLI đang chạy không tương thích với SDK dùng để lấy danh sách model. Trong CMD, chạy `where copilot` và `copilot --version`; bản 1.0.115 đã được kiểm tra với `azdo-wi` 1.7.0. Cập nhật GitHub Copilot CLI, mở terminal mới và kiểm tra lại phiên bản. Có thể dùng `--model default` để bỏ qua bước lấy danh sách model; cờ này cũng tắt đánh giá AI. |
 | Copilot không thấy tool MCP | Kiểm tra `azdo-wi-mcp` chạy được trong terminal mới, rồi khởi động lại server MCP trong VS Code |
 | Ảnh không hiện | Mở file `.md` đúng vị trí, ảnh nằm trong thư mục cùng tên id cạnh file `.md` |
 

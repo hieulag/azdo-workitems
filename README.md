@@ -78,6 +78,11 @@ Verification output is isolated in `.workitems/<id>/runs/<run-id>/`. Preview bef
 pass the same `--run-id` when posting. With `--clean-local`, only published files are deleted after
 verifying the comment and its linked attachments. Local review/diff, other runs and usage data are kept.
 
+Azure DevOps rejects attachments of 60 MB or more. A video above 59 MB is compressed with `ffmpeg`
+(VP9, 720p → 540p → 360p until it fits) into `<name>.compressed.webm` next to the original, and that
+copy is uploaded; the comment notes the compression. `--clean-local` deletes both files. ffmpeg is taken
+from `AZDO_FFMPEG` or `PATH`; if it is missing or fails, the video is skipped and the comment says so.
+
 Before exercising the fix, `verify` checks and recreates the ticket's starting data through the UI.
 If the original state is unavailable it tries at most one equivalent scenario, otherwise reports
 `BLOCKED`. `verify` and `run` accept `--allow-dev-data` for explicitly authorized, reversible edits
