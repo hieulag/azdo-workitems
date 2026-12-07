@@ -129,6 +129,105 @@ public class AzdoClient(HttpClient http, AzdoAuthProvider auth, string orgUrl)
         return CommentId(json) ?? throw new HttpRequestException("Azure DevOps did not return a comment ID.");
     }
 
+    public async Task<int> CreateChildTaskAsync(
+        string project, int parentId, int sourceId, string title, string descriptionHtml,
+        string? areaPath = null, string? iterationPath = null,
+        IReadOnlyDictionary<string, string>? extraFields = null, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(project);
+        ArgumentException.ThrowIfNullOrWhiteSpace(title);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(parentId);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(sourceId);
+        var relations = new List<object>
+        {
+            new
+            {
+                op = "add",
+                path = "/relations/-",
+                value = new
+                {
+                    rel = "System.LinkTypes.Hierarchy-Reverse",
+                    url = $"{_orgUrl}/_apis/wit/workItems/{parentId}",
+                },
+            },
+        };
+        if (sourceId != parentId)
+        {
+            relations.Add(new
+            {
+                op = "add",
+                path = "/relations/-",
+                value = new
+                {
+                    rel = "System.LinkTypes.Related",
+                    url = $"{_orgUrl}/_apis/wit/workItems/{sourceId}",
+                },
+            });
+        }
+
+        var patch = new List<object>
+        {
+            new { op = "add", path = "/fields/System.Title", value = title },
+            new { op = "add", path = "/fields/System.Description", value = descriptionHtml },
+        };
+        if (!string.IsNullOrWhiteSpace(areaPath))
+            patch.Add(new { op = "add", path = "/fields/System.AreaPath", value = areaPath });
+        if (!string.IsNullOrWhiteSpace(iterationPath))
+            patch.Add(new { op = "add", path = "/fields/System.IterationPath", value = iterationPath });
+        foreach (var (name, value) in extraFields ?? new Dictionary<string, string>())
+            patch.Add(new { op = "add", path = $"/fields/{name}", value });
+        patch.AddRange(relations);
+        using var request = await CreateRequestAsync(
+            HttpMethod.Post,
+            $"{_orgUrl}/{Uri.EscapeDataString(project)}/_apis/wit/workitems/$Task?api-version={ApiVersion}",
+            ct);
+        request.Content = JsonContent.Create(patch,
+            new System.Net.Http.Headers.MediaTypeHeaderValue("application/json-patch+json"));
+        var created = await SendForJsonAsync(request, ct);
+        return created["id"]?.GetValue<int>() is > 0 and var id
+            ? id
+            : throw new HttpRequestException("Azure DevOps did not return the created task ID.");
+    }
+
+    public async Task LinkPredecessorAsync(int successorId, int predecessorId, CancellationToken ct = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(successorId);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(predecessorId);
+        if (successorId == predecessorId)
+            throw new ArgumentException("A work item cannot be its own predecessor.", nameof(predecessorId));
+
+        var successor = await GetWorkItemAsync(successorId, ct);
+        var relations = successor["relations"]?.AsArray() ?? [];
+        if (relations.Any(relation =>
+                relation?["rel"]?.GetValue<string>() == "System.LinkTypes.Dependency-Reverse" &&
+                RelationTargets(relation?["url"]?.ToString(), predecessorId)))
+            return;
+
+        var patch = new[]
+        {
+            new
+            {
+                op = "add",
+                path = "/relations/-",
+                value = new
+                {
+                    rel = "System.LinkTypes.Dependency-Reverse",
+                    url = $"{_orgUrl}/_apis/wit/workItems/{predecessorId}",
+                },
+            },
+        };
+        using var request = await CreateRequestAsync(
+            new HttpMethod("PATCH"), $"{_orgUrl}/_apis/wit/workitems/{successorId}?api-version={ApiVersion}", ct);
+        request.Content = JsonContent.Create(patch,
+            new System.Net.Http.Headers.MediaTypeHeaderValue("application/json-patch+json"));
+        await SendForJsonAsync(request, ct);
+    }
+
+    private static bool RelationTargets(string? url, int id) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var uri) &&
+        int.TryParse(uri.Segments.LastOrDefault()?.Trim('/'), out var linkedId) &&
+        linkedId == id;
+
     internal static int? CommentId(JsonNode comment) =>
         (comment["id"] ?? comment["commentId"])?.GetValue<int>() is int id && id > 0 ? id : null;
 
@@ -193,7 +292,7 @@ public class AzdoClient(HttpClient http, AzdoAuthProvider auth, string orgUrl)
         var hint = response.StatusCode switch
         {
             HttpStatusCode.Unauthorized => " Credentials were rejected or expired (a sign-in page redirect also means this).",
-            HttpStatusCode.Forbidden => " The credential lacks permission (PAT needs 'Work Items (Read)').",
+            HttpStatusCode.Forbidden => " The credential lacks the required permission (reads need Work Items Read; creating tasks needs Work Items Read & Write).",
             HttpStatusCode.NotFound => " Work item or project not found, or no access to it.",
             _ => "",
         };

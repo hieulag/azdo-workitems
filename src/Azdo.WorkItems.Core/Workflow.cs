@@ -12,7 +12,8 @@ public record WorkflowOptions(
     string? OrgOverride = null,
     string? UsageOutputFile = null,
     string? RunId = null,
-    bool AllowDevData = false);
+    bool AllowDevData = false,
+    string? PlanFile = null);
 
 // The four steps of the flow: get -> fix -> verify -> review (-> post). Each can run on its own.
 public static class Workflow
@@ -29,7 +30,7 @@ public static class Workflow
     {
         var paths = new WorkspacePaths(o.RepoDir, id);
         EnsureExported(paths);
-        var promptFile = WritePrompt(paths, "fix.md", PromptBuilder.Fix(paths, o.Language));
+        var promptFile = WritePrompt(paths, "fix.md", PromptBuilder.Fix(paths, o.Language, o.PlanFile));
         var command = AgentRunner.Build(AgentRunner.ResolveAgent(o.Agent), promptFile, null, o.Model, o.UsageOutputFile);
         return await AgentRunner.RunAsync(command, o.RepoDir, ct);
     }
@@ -55,7 +56,7 @@ public static class Workflow
             BrowserSession.BuildMcpConfig(playwrightConfig, agent.Equals("copilot", StringComparison.OrdinalIgnoreCase)), ct);
 
         var promptFile = WritePrompt(paths, "verify.md",
-            PromptBuilder.Verify(paths, o.AppUrl, o.StartCommand, o.Mode, o.Language, o.AllowDevData));
+            PromptBuilder.Verify(paths, o.AppUrl, o.StartCommand, o.Mode, o.Language, o.AllowDevData, o.PlanFile));
         var command = AgentRunner.Build(agent, promptFile, mcpConfig, o.Model, o.UsageOutputFile);
         var exitCode = await AgentRunner.RunAsync(command, o.RepoDir, ct);
         if (exitCode != 0)

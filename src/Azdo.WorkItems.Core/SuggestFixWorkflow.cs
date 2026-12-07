@@ -1,0 +1,68 @@
+namespace Azdo.WorkItems;
+
+public sealed record SuggestFixOptions(
+    string RepoDir,
+    string Agent = "copilot",
+    string? Model = null,
+    string Language = "Vietnamese",
+    string? OrgOverride = null,
+    string? StructureDir = null,
+    bool Force = false);
+
+public static class SuggestFixWorkflow
+{
+    public static async Task<int> RunAsync(
+        WorkItemReference reference, SuggestFixOptions options, CancellationToken ct = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(reference.Id);
+        var repo = Path.GetFullPath(options.RepoDir);
+        if (!Directory.Exists(repo))
+            throw new DirectoryNotFoundException($"Project directory not found: {repo}");
+        var workDir = Path.Combine(repo, ".workitems", reference.Id.ToString());
+        var outputDir = Path.Combine(workDir, "suggest-fix");
+        var suggestion = Path.Combine(outputDir, "suggestion.md");
+        var promptPath = Path.Combine(outputDir, "prompt.md");
+        var attachmentsPath = Path.Combine(outputDir, "attachments.md");
+        if (File.Exists(suggestion) && !options.Force)
+            throw new InvalidOperationException($"Suggestion already exists: {suggestion}. Review it or pass --force to regenerate.");
+        foreach (var path in new[] { Path.Combine(repo, ".workitems"), workDir, outputDir })
+            if (Directory.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidOperationException($"Suggest-fix paths cannot contain symbolic links: {path}");
+
+        var command = AgentRunner.BuildRestricted(
+            AgentRunner.ResolveAgent(options.Agent), promptPath, outputDir, options.Model, repo);
+        var client = AzdoClientFactory.Create(reference.OrgUrl, options.OrgOverride);
+        Directory.CreateDirectory(outputDir);
+        var exported = await new WorkItemExporter(client).ExportAsync(reference.Id, Path.Combine(repo, ".workitems"), ct);
+
+        var structureDir = Path.GetFullPath(Path.Combine(repo,
+            options.StructureDir ?? Path.Combine("docs", "project-structure")));
+        var structureDocs = Directory.Exists(structureDir)
+            ? Directory.EnumerateFiles(structureDir, "*.md", SearchOption.AllDirectories)
+                .Order(StringComparer.OrdinalIgnoreCase)
+                .Select(file => Path.GetRelativePath(repo, file).Replace('\\', '/'))
+                .ToList()
+            : [];
+        if (structureDocs.Count == 0)
+            Console.Error.WriteLine(
+                $"Warning: no project structure docs in '{structureDir}'. Run 'azdo-wi structure' first for a better analysis.");
+
+        await File.WriteAllTextAsync(attachmentsPath,
+            WorkItemDecompositionWorkflow.RenderAttachmentIndex(workDir, repo, exported.Markdown, reference.Id), ct);
+        await File.WriteAllTextAsync(promptPath,
+            SuggestFixPrompt.Build(reference.Id, exported.MarkdownPath, attachmentsPath, structureDocs, suggestion, options.Language), ct);
+
+        var before = File.Exists(suggestion) ? File.GetLastWriteTimeUtc(suggestion) : (DateTime?)null;
+        var exitCode = await AgentRunner.RunAsync(command, repo, ct);
+        if (exitCode != 0)
+            return exitCode;
+        if (!File.Exists(suggestion) || File.GetLastWriteTimeUtc(suggestion) == before)
+        {
+            Console.Error.WriteLine("The agent finished but wrote no suggestion. Check the agent output above.");
+            return 1;
+        }
+
+        Console.Error.WriteLine($"Fix suggestion: {suggestion}");
+        return 0;
+    }
+}

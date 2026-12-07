@@ -62,6 +62,80 @@ public static class AgentRunner
         }
     }
 
+    // Documentation and decomposition agents only need repository reads and writes to one output directory.
+    public static AgentCommand BuildRestricted(
+        string agent, string promptFile, string writableDirectory, string? model, string? workingDirectory = null)
+    {
+        var shortPrompt = $"Read the file {promptFile} and carry out every instruction in it.";
+        var workspace = Path.GetFullPath(workingDirectory ?? Directory.GetCurrentDirectory());
+        var writablePath = Path.GetRelativePath(workspace, Path.GetFullPath(writableDirectory)).Replace('\\', '/');
+        if (writablePath is "." or ".." || writablePath.StartsWith("../", StringComparison.Ordinal) ||
+            Path.IsPathRooted(writablePath) || writablePath.IndexOfAny(['*', '?', '[', ']']) >= 0)
+            throw new ArgumentException("Restricted agent output must be a non-root directory inside the workspace without wildcard characters.");
+        EnsureNoReparsePoints(workspace, writablePath);
+        var args = new List<string>();
+        switch (agent.Trim().ToLowerInvariant())
+        {
+            case "copilot":
+                args.AddRange([
+                    "-p", shortPrompt,
+                    "--available-tools=view,glob,grep,create,edit",
+                    "--allow-tool=read",
+                    $"--allow-tool=write({writablePath}/**)",
+                    "--deny-tool=shell",
+                    "--deny-tool=url",
+                    "--disallow-temp-dir",
+                    "--no-custom-instructions",
+                    "--disable-builtin-mcps",
+                ]);
+                if (model is not null)
+                    args.AddRange(["--model", model]);
+                return Wrap("copilot", args);
+            case "claude":
+                args.AddRange([
+                    "-p", shortPrompt,
+                    "--permission-mode", "acceptEdits",
+                    "--allowedTools", $"Read(./**),Glob(./**),Grep(./**),Write({writablePath}/**)",
+                ]);
+                if (model is not null)
+                    args.AddRange(["--model", model]);
+                return Wrap("claude", args);
+            default:
+                throw new InvalidOperationException(
+                    "The structure/decompose commands support only copilot or claude because custom agents cannot be restricted to the output directory.");
+        }
+    }
+
+    private static void EnsureNoReparsePoints(string workspace, string relativePath)
+    {
+        var current = workspace;
+        foreach (var segment in relativePath.Split('/'))
+        {
+            current = Path.Combine(current, segment);
+            if (!Directory.Exists(current) && !File.Exists(current))
+                return;
+            if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidOperationException($"Restricted agent output cannot contain a symbolic link: {current}");
+        }
+
+        if (!Directory.Exists(current))
+            return;
+        var pending = new Stack<string>();
+        pending.Push(current);
+        while (pending.TryPop(out var directory))
+        {
+            foreach (var child in Directory.EnumerateDirectories(directory))
+            {
+                if ((File.GetAttributes(child) & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidOperationException($"Restricted agent output cannot contain a symbolic link: {child}");
+                pending.Push(child);
+            }
+            foreach (var file in Directory.EnumerateFiles(directory))
+                if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidOperationException($"Restricted agent output cannot contain a symbolic link: {file}");
+        }
+    }
+
     public static async Task<int> RunAsync(
         AgentCommand command, string workingDir, CancellationToken ct = default)
     {

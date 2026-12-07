@@ -2,23 +2,32 @@ namespace Azdo.WorkItems;
 
 public static class PromptBuilder
 {
-    public static string Fix(WorkspacePaths p, string language) => $"""
+    public static string Fix(WorkspacePaths p, string language, string? planFile = null) => $"""
         You are fixing Azure DevOps work item #{p.Id} in the repository at: {p.RepoDir}
 
         1. Read the work item: {p.Relative(p.Markdown)} (images and attachments are in {p.Relative(p.Dir)}).
-        2. Investigate the codebase, find the root cause and implement the smallest correct change. Follow the existing conventions.
+        {PlanStep(p, planFile)}2. Investigate the codebase, find the root cause and implement the smallest correct change. Follow the existing conventions.
         3. Build the project and run the tests that are relevant to your change.
         4. Do NOT commit, push or create branches. Do not edit anything under .workitems except the summary below.
         5. When finished, write {p.Relative(p.Summary)} in {language} with these sections:
            - Root cause
            - What changed (per file, and why)
            - How to test manually (exact steps, URLs, expected result)
-           - Risks and notes
+           - Risks and notes{(planFile is null ? "" : Environment.NewLine + "   - Deviations from the approved plan (or \"None\"), with the reason for each")}
+        """;
+
+    private static string PlanStep(WorkspacePaths p, string? planFile) => planFile is null
+        ? ""
+        : $"""
+          1b. The human reviewed and APPROVED this implementation plan: {p.Relative(planFile)}. Read it fully and implement it.
+              Its Decisions and any answered questions are binding. Do not expand the scope beyond it. If the code contradicts the plan,
+              make the smallest deviation needed and record it in the summary instead of silently changing the approach.
+        
         """;
 
     public static string Verify(
         WorkspacePaths p, string appUrl, string? startCommand, EvidenceMode mode, string language,
-        bool allowDevData = false)
+        bool allowDevData = false, string? planFile = null)
     {
         var start = string.IsNullOrWhiteSpace(startCommand)
             ? "Work out how to build and run the app from the repository (README, launchSettings, package.json)."
@@ -33,7 +42,7 @@ public static class PromptBuilder
 
         return $"""
             Verify the change made for Azure DevOps work item #{p.Id} in a real browser using the Playwright MCP browser tools.
-            Context: {p.Relative(p.Markdown)} (the task) and {p.Relative(p.Summary)} (what was changed, if present).
+            Context: {p.Relative(p.Markdown)} (the task) and {p.Relative(p.Summary)} (what was changed, if present).{(planFile is null ? "" : $" The approved implementation plan {p.Relative(planFile)} has a test plan with browser verification scenarios; use them as the scenarios to exercise.")}
 
             1. {start} Run the app in the background. Before calling any browser tool or starting recording, confirm that {appUrl} returns HTTP 2xx, a redirect, or 401/403. Probe this exact URL without following redirects; use short requests and a bounded wait. A listening port, build output, or an unfinished probe is not enough. If the process exits, the URL keeps refusing connections, or the readiness wait times out, report BLOCKED with the startup error in the test report, stop the process you started if still running, and do not open the browser. HTTPS development certificate errors are ignored by the browser.
             2. Open {appUrl} in the browser. If you are redirected to a Microsoft sign-in page (login.microsoftonline.com), never type credentials yourself. Print a clear message that the user must sign in (including the phone MFA prompt), then call browser_wait_for repeatedly (up to 10 minutes in total) until the application itself is displayed.

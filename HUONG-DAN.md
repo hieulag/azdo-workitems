@@ -1,6 +1,6 @@
 # Hướng dẫn sử dụng AzdoWorkItemTool
 
-Tool lấy work item (task/bug/story) từ Azure DevOps về dạng file Markdown để đưa cho AI xử lý, khỏi phải copy description thủ công. Tool chỉ đọc, không sửa gì trên DevOps.
+Tool lấy work item (task/bug/story) từ Azure DevOps về dạng file Markdown để đưa cho AI xử lý, khỏi phải copy description thủ công. Các lệnh đọc không ghi lên DevOps; chỉ `post` hoặc `decompose --create` với plan đã duyệt mới tạo nội dung trên DevOps.
 
 Có hai cách dùng:
 
@@ -34,7 +34,7 @@ Chọn một trong hai cách. Tool tự thử theo thứ tự này.
 
 1. **Biến môi trường `AZDO_PAT`** (nếu có thì dùng cái này trước).
    - Azure DevOps → User settings → Personal access tokens → New Token.
-   - Chỉ chọn scope **Work Items → Read**.
+   - Chọn scope **Work Items → Read**. Chỉ cấp thêm **Write** nếu bạn cần `post` hoặc tạo Task bằng `decompose --create`.
    - Đặt biến cho user của bạn, không ghi vào file trong repo:
 
      ```powershell
@@ -93,6 +93,86 @@ azdo-wi mine --org https://bitank.visualstudio.com --project "HYPER AI"
 ```
 
 Danh sách gồm id, loại, trạng thái, tiêu đề và iteration của các task chưa Closed/Done/Removed, rồi bạn lấy id để chạy `azdo-wi get`.
+
+### Tạo tài liệu cấu trúc source code
+
+Chạy lệnh trong repo của ứng dụng cần phân tích. Agent sẽ đọc source, test, file cấu hình và inventory để tạo tài liệu Markdown liên kết lẫn nhau:
+
+```powershell
+azdo-wi structure
+```
+
+Mặc định tài liệu ở `docs\project-structure\`:
+
+- `README.md`: trang mục lục và tóm tắt hệ thống.
+- `architecture.md`: thành phần, ranh giới module và luồng dữ liệu/request.
+- `backend\overview.md`, `backend\modules\`: backend và từng module/project.
+- `frontend\overview.md`, `frontend\routes.md`, `frontend\components.md`, `frontend\state-data.md`.
+- `api-contracts.md`, `data-model.md`, `config-deployment.md`, `tests.md`, `dependencies.md`.
+- `file-inventory.md`, `inventory.json`: danh sách file được đưa vào phân tích và file bị loại.
+- `templates\`: mẫu tái sử dụng cho module backend, endpoint, màn hình và entity dữ liệu.
+
+Ví dụ chọn repo/output khác:
+
+```powershell
+azdo-wi structure --repo D:\src\MyApp --out docs\project-structure
+```
+
+Nếu output đã có tài liệu, lệnh dừng để tránh ghi đè. Chỉ thêm `--force` khi muốn tạo lại các trang mẫu chuẩn; các trang module bổ sung vẫn được giữ lại. Với output tùy chỉnh, truyền cùng đường dẫn khi phân rã task bằng `--structure-dir`.
+
+Inventory bỏ qua thư mục build/dependency, file có tên thường chứa secret như `.env`, `appsettings.json`, `appsettings.Development.json`, `local.settings.json`, file generated và file lớn hơn 1 MB. Agent được hướng dẫn không đưa giá trị secret vào tài liệu, nhưng vẫn có thể đọc source/config còn lại; hãy xác nhận chính sách công ty cho phép gửi ngữ cảnh dự án tới agent bạn chọn.
+
+Hai lệnh `structure` và `decompose` chỉ hỗ trợ Copilot CLI hoặc Claude Code. Tool giới hạn agent ở thao tác đọc file và ghi trong thư mục output riêng, không cấp shell/network; không hỗ trợ custom agent cho hai lệnh này vì không thể giới hạn quyền tương đương.
+
+### Tách work item thành các Task con
+
+Trước tiên cần chạy `azdo-wi structure` trong repo đích. Sau đó đưa URL work item tổng quát vào lệnh:
+
+```powershell
+azdo-wi decompose "https://dev.azure.com/myorg/MyProject/_workitems/edit/1234"
+```
+
+Lượt này chỉ đọc Azure DevOps, tải description/acceptance criteria/repro/comment/attachment về local, đọc tài liệu cấu trúc, rồi đề xuất task. **Chưa tạo work item mới.** Kiểm tra:
+
+- `.workitems\1234\decomposition\tasks.md`: bản xem trước.
+- `.workitems\1234\decomposition\source-review.md`: phần nào của requirement, attachment và structure docs đã đọc; ghi rõ file không đọc được hoặc ngữ cảnh còn thiếu.
+- `.workitems\1234\decomposition\tasks.json`: dữ liệu chuẩn được dùng khi tạo task. Chỉnh title, description, acceptance criteria, dependencies hoặc affected files ở đây; sau khi xem kỹ đổi `"status": "Draft"` thành `"status": "Approved"`.
+
+Khi đã duyệt, truyền ID Story cha và `--create` để ghi lên Azure DevOps:
+
+```powershell
+azdo-wi decompose "https://dev.azure.com/myorg/MyProject/_workitems/edit/1234" --parent 5678 --create
+```
+
+Tool tạo Azure DevOps **Task** dưới Story cha (`User Story`, `Product Backlog Item`, `Requirement` hoặc `Story`) và link về work item nguồn để truy vết. Task kế thừa Area/Iteration của Story; dependency trong plan được tạo thành predecessor link thật giữa các Task. Story cha và work item nguồn phải cùng project. Lệnh tạo cần credential có scope **Work Items (Read & Write)**; nếu dùng số ID thay URL thì cần `--org` hoặc `AZDO_ORG_URL`.
+
+Tạo mới chỉ diễn ra khi có đủ cả ba điều kiện: `tasks.json` đã được đổi sang `Approved`, có `--parent <story-id>` hợp lệ, và có cờ `--create`. 
+
+Nếu project bắt buộc thêm field trên Task (lỗi `TF401320: Rule Error for field DEV ... Required`), truyền giá trị bằng `--ba`, `--dev`, `--qc` (email hoặc tên hiển thị) hoặc `--field <FieldReferenceName>=<giá trị>` cho field khác, ví dụ: `azdo-wi decompose 1234 --parent 1234 --create --ba a@x.com --dev b@x.com --qc c@x.com`. Cùng giá trị được áp dụng cho mọi Task tạo ra. Task được gán (`Assigned To`) cho người `--dev` (hoặc người khác bằng `--assign <user>`); nếu không gán, Task sẽ không hiện trên taskboard đang lọc theo người (`System.AssignedTo=...` trong URL sprint). Lệnh tạo không gọi agent sinh lại plan, nên task bạn đã chỉnh vẫn được giữ nguyên. Biên nhận trong `creation-receipt.json` giúp lần chạy lại bỏ qua task Azure DevOps đã xác nhận tạo xong. Nếu mạng ngắt đúng lúc server đã tạo task nhưng CLI chưa nhận được phản hồi, hãy kiểm tra Story trước khi thử lại để tránh trùng.
+
+Agent được phép đọc nội dung work item và attachment theo yêu cầu phân tích. Nếu ảnh/PDF/Office không đọc được, agent phải nêu rõ trong `source-review.md`; đừng coi attachment đó là đã được phân tích. Không gửi dữ liệu dự án/khách hàng tới agent nếu chính sách công ty chưa cho phép.
+
+### Đề xuất hướng fix cho task/bug
+
+```powershell
+azdo-wi suggest-fix "https://dev.azure.com/myorg/MyProject/_workitems/edit/1234"
+```
+
+Chạy trong repo ứng dụng (nên chạy `azdo-wi structure` trước). Lệnh lấy work item + attachment, đọc các file md structure và code liên quan, rồi ghi **đề xuất chỉ-đọc** vào `.workitems/<id>/suggest-fix/suggestion.md`: hiểu yêu cầu, nguyên nhân gốc (kèm `path:line`), các bước fix, phương án khác, rủi ro, kế hoạch test và câu hỏi mở. Agent chỉ ghi được đúng file đó và không sửa source của bạn. Dùng `--force` để sinh lại, `--structure-dir`, `--repo`, `--lang`, `--agent`, `--model` nếu cần. Muốn tự động implement thì dùng `azdo-wi fix`.
+
+### Lên kế hoạch trước, rồi mới run: suggest-implement / suggest-revise
+
+```powershell
+azdo-wi suggest-implement 1234     # ghi .workitems/1234/plan/implementation-plan.md (Status: Draft)
+# sửa plan, trả lời từng dòng "Answer:" trong Open questions
+azdo-wi suggest-revise 1234 --note "Dùng đúng mẫu Tools, bỏ Campaigns"   # tuỳ chọn, chạy lại nhiều lần được
+# khi ưng ý, đổi dòng đầu của plan thành: Status: Approved
+azdo-wi run 1234 --app-url https://localhost:5001
+```
+
+- `suggest-implement` lấy work item một lần, rồi viết plan để bạn duyệt: các bước theo file, ảnh hưởng UI/API, kịch bản test + kiểm tra trên trình duyệt, rủi ro, câu hỏi mở kèm khuyến nghị.
+- `suggest-revise` đọc lại phần bạn sửa/trả lời và `--note`, chuyển câu đã trả lời sang Decisions, ghi Changelog, giữ bản cũ ở `plan/history/`. Nó luôn đặt lại dòng đầu thành `Status: Draft`; chỉ bạn mới được duyệt.
+- Khi plan là `Status: Approved`, `fix`/`verify`/`run` sẽ làm theo plan, dùng kịch bản test của plan, **bỏ qua bước get** (thêm `--refresh` để lấy lại) và ghi mọi chỗ lệch plan vào summary. Plan còn Draft thì `fix`/`run` bị chặn trừ khi thêm `--no-plan`. Không có plan thì hành vi như cũ.
 
 ## 4. Dùng qua MCP (Copilot tự gọi)
 

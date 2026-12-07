@@ -20,6 +20,31 @@ const string Usage = """
                                                  show measured token usage by step, run and task
       azdo-wi login  --url <url>                 sign in once (MFA) in the browser profile used by 'verify'
 
+    Project structure and work-item decomposition (run in the target application repository):
+      azdo-wi structure [--repo <dir>] [--out <dir>] [--force]
+                                                 inventory source files and generate linked architecture Markdown docs
+      azdo-wi decompose <work-item-url|id> [--repo <dir>] [--structure-dir <dir>]
+                                                 read work item + attachments and project docs; write a Draft task plan only
+      azdo-wi decompose <work-item-url|id> --create --parent <story-id>
+                                                 create Tasks under the reviewed Story (requires Work Items Read & Write)
+      azdo-wi suggest-fix <work-item-url|id> [--repo <dir>] [--structure-dir <dir>] [--force]
+                                                 read the task + project docs/code and write a read-only fix proposal (changes no code)
+      azdo-wi suggest-implement <work-item-url|id> [--repo <dir>] [--structure-dir <dir>] [--force]
+                                                 write a reviewable implementation plan (.workitems/<id>/plan/implementation-plan.md, Status: Draft)
+      azdo-wi suggest-revise <work-item-url|id> [--note "<text>"] [--refresh]
+                                                 re-read your edits/answers in the plan and rewrite it (previous version kept in plan/history)
+      (set the plan's first line to 'Status: Approved'; fix/verify/run then follow it, skip 'get', and accept --no-plan / --refresh)
+
+    Discover -> Spec -> Build (for ideas without a requirement yet; run in the app repo):
+      azdo-wi explore --app-url <url> [--scope <module>]
+                                                 map screens, click flows, UI conventions and code into .system-map/
+      azdo-wi spec   "<idea|file>" [--name <slug>]
+                                                 propose a requirement in .features/<slug>/spec.md (Status: Draft)
+      azdo-wi design <slug> [--app-url <url>] [--figma <url>]
+                                                 UI/UX proposal + HTML wireframe; optional Figma/Figma Make input
+      azdo-wi build  <slug> [--force]            implement the spec once its first line is 'Status: Approved'
+      (flow options --repo --agent --model --lang --headless apply; 'login' also covers explore/design)
+
     Flow options:
       --repo <dir>       repository to work in (default: current directory)
       --agent <name>     copilot (default), claude, or a custom command; env AZDO_AGENT
@@ -33,9 +58,17 @@ const string Usage = """
       --allow-dev-data   allow scoped, reversible edits to shared dev data during verify or run
       --post             post results to the work item (needs 'Work Items Read & Write')
       --no-usage         skip Copilot usage capture (for older Copilot CLI versions)
+      --create           explicitly create tasks from an Approved local decomposition plan
+      --parent <id>       parent User Story/PBI/Requirement ID; required with decompose --create
+      --structure-dir <dir> project structure docs directory (default docs/project-structure)
+      --out <dir>         output directory for structure docs (default docs/project-structure)
+      --force             regenerate existing local docs/plan; never creates remote work items
+      --ba/--dev/--qc <user>  fill required Custom.BA/DEV/QC fields on created Tasks (email or display name)
+      --assign <user>         Assigned To for created Tasks (default: the --dev user); needed for taskboards filtered by person
+      --field <ref=value>     set one other required field on created Tasks, e.g. Custom.Squad=Core
 
     Auth: set AZDO_PAT, or run 'az login'.
-    Org:  taken from the URL, else --org, else AZDO_ORG_URL.
+    Org:  taken from the URL, else --org, else AZDO_ORG_URL. Creating tasks needs Work Items (Read & Write).
     """;
 
 try
@@ -44,6 +77,16 @@ try
     var command = args.FirstOrDefault();
     if (options.Flags.Contains("allow-dev-data") && command is not ("verify" or "run"))
         throw new ArgumentException("--allow-dev-data is only supported for verify or run.");
+    if (options.Flags.Contains("create") && command != "decompose")
+        throw new ArgumentException("--create is only supported for 'decompose'.");
+    if (options.Get("parent") is not null && command != "decompose")
+        throw new ArgumentException("--parent is only supported for 'decompose --create'.");
+    if (command != "decompose" && new[] { "ba", "dev", "qc", "field", "assign" }.Any(key => options.Get(key) is not null))
+        throw new ArgumentException("--ba, --dev, --qc, --assign and --field are only supported for 'decompose --create'.");
+    if (options.Get("structure-dir") is not null && command is not ("decompose" or "suggest-fix" or "suggest-implement" or "suggest-revise"))
+        throw new ArgumentException("--structure-dir is only supported for 'decompose', 'suggest-fix', 'suggest-implement' and 'suggest-revise'.");
+    if (options.Get("note") is not null && command != "suggest-revise")
+        throw new ArgumentException("--note is only supported for 'suggest-revise'.");
     if (options.Flags.Contains("assess") && command is not ("fix" or "verify" or "run"))
         throw new ArgumentException("--assess is only supported for fix, verify, or run with automatic Copilot routing.");
     switch (command)
@@ -54,6 +97,12 @@ try
             return await MineAsync(options);
         case "fix" or "verify" or "review" or "post" or "run" when options.Positional.Count == 1:
             return await FlowCommands.RunAsync(command, options);
+        case "explore" when options.Positional.Count == 0:
+        case "spec" or "design" or "build" when options.Positional.Count == 1:
+            return await DiscoverCommands.RunAsync(command, options);
+        case "structure" when options.Positional.Count == 0:
+        case "decompose" or "suggest-fix" or "suggest-implement" or "suggest-revise" when options.Positional.Count == 1:
+            return await ProjectCommands.RunAsync(command, options);
         case "usage" when options.Positional.Count == 1:
             return UsageCommands.Show(options);
         case "login" when options.Positional.Count == 0:
@@ -101,7 +150,7 @@ static Options ParseOptions(string[] args)
         {
             options.Positional.Add(args[i]);
         }
-        else if (args[i] is "--quiet" or "--json" or "--no-usage" or "--headless" or "--post" or "--preview" or "--clean-local" or "--assess" or "--no-assess" or "--allow-dev-data")
+        else if (args[i] is "--quiet" or "--json" or "--no-usage" or "--headless" or "--post" or "--preview" or "--clean-local" or "--assess" or "--no-assess" or "--allow-dev-data" or "--force" or "--create" or "--no-plan" or "--refresh")
         {
             options.Flags.Add(args[i][2..]);
         }

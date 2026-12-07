@@ -26,6 +26,17 @@ internal static class FlowCommands
             throw new ArgumentException("Use --preview or --clean-local with 'post', not both.");
         if (requestedRun is not null && command is not ("post" or "review"))
             throw new ArgumentException("--run-id is only for 'post' or 'review'.");
+        var noPlan = options.Flags.Contains("no-plan");
+        var refresh = options.Flags.Contains("refresh");
+        if ((noPlan || refresh) && command is not ("fix" or "verify" or "run"))
+            throw new ArgumentException("--no-plan and --refresh are only for 'fix', 'verify' or 'run'.");
+        var planFile = command is "fix" or "verify" or "run" && !noPlan ? ImplementationPlan.ResolveApproved(paths) : null;
+        if (planFile is not null)
+        {
+            o = o with { PlanFile = planFile };
+            Console.Error.WriteLine($"Following approved implementation plan: {planFile}");
+        }
+        var skipGet = planFile is not null && !refresh && File.Exists(paths.Markdown);
 
         var usageDir = command is "fix" or "verify" or "run"
             && isCopilot
@@ -122,7 +133,7 @@ internal static class FlowCommands
             switch (command)
             {
                 case "fix":
-                    await GetStepAsync(reference, o);
+                    await GetStepAsync(reference, o, skipGet);
                     return await Fix();
                 case "verify":
                     return await Verify();
@@ -141,7 +152,7 @@ internal static class FlowCommands
                     }
                     return await PostStepAsync(reference, o with { RunId = run.RunId }, cleanLocal);
                 default:
-                    return await RunAllAsync(reference, o, options.Flags.Contains("post"), Fix, Verify, () => verification!);
+                    return await RunAllAsync(reference, o, options.Flags.Contains("post"), skipGet, Fix, Verify, () => verification!);
             }
         }
         finally
@@ -151,7 +162,7 @@ internal static class FlowCommands
         }
     }
 
-    private static async Task<int> RunAllAsync(WorkItemReference reference, WorkflowOptions o, bool post,
+    private static async Task<int> RunAllAsync(WorkItemReference reference, WorkflowOptions o, bool post, bool skipGet,
         Func<Task<int>> fix, Func<Task<int>> verify, Func<WorkspacePaths> verification)
     {
         if (string.IsNullOrWhiteSpace(o.AppUrl))
@@ -159,7 +170,7 @@ internal static class FlowCommands
             throw new ArgumentException("'run' needs --app-url (the URL of the app to test in the browser).");
         }
 
-        await GetStepAsync(reference, o);
+        await GetStepAsync(reference, o, skipGet);
         if (await fix() != 0)
         {
             return 1;
@@ -197,8 +208,14 @@ internal static class FlowCommands
         return 0;
     }
 
-    private static async Task GetStepAsync(WorkItemReference reference, WorkflowOptions o)
+    private static async Task GetStepAsync(WorkItemReference reference, WorkflowOptions o, bool skip = false)
     {
+        if (skip)
+        {
+            Console.Error.WriteLine("== get == skipped (using the saved work item; pass --refresh to fetch it again)");
+            return;
+        }
+
         Console.Error.WriteLine("== get ==");
         var export = await Workflow.GetAsync(reference, o);
         Console.Error.WriteLine($"Saved: {export.MarkdownPath}");

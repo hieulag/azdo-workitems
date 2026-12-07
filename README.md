@@ -3,8 +3,8 @@
 Fetch Azure DevOps work items as clean Markdown (description, acceptance criteria, repro steps,
 comments, parent/child/related links, attachments and images) so you can hand them to an AI
 assistant without copy-pasting. Beyond that, one command can let an AI agent fix the task, test the
-result in a real browser (video and screenshots) and produce a review package. Reading is read-only;
-only the optional `post` step writes to Azure DevOps.
+result in a real browser (video and screenshots) and produce a review package. Read commands never
+write to Azure DevOps; only `post` or the explicit, approved `decompose --create` step does.
 
 Two front ends share one core:
 
@@ -16,7 +16,7 @@ Two front ends share one core:
 Pick one:
 
 1. **PAT (simplest)**: Azure DevOps -> User settings -> Personal access tokens -> New token,
-   scope **Work Items (Read)** only (add **Write** only if you use `post`). Then set it for your user
+   scope **Work Items (Read)** only (add **Write** if you use `post` or `decompose --create`). Then set it for your user
    (not in any repo file):
 
    ```powershell
@@ -51,6 +51,98 @@ azdo-wi mine --project Proj
 
 `get` writes `<out>/<id>.md` (default `.workitems/`) and images/attachments to `<out>/<id>/`,
 and prints the Markdown. `mine` lists open items assigned to you.
+
+### Generate project structure docs
+
+Run this in the application repository. The command inventories source/config/test files and asks
+the selected agent to fill a linked Markdown guide for architecture, backend modules, frontend
+routes/components/state, APIs, data, configuration, tests and dependencies:
+
+```powershell
+azdo-wi structure
+azdo-wi structure --repo D:\src\MyApp --out docs\project-structure
+```
+
+The default output is `docs/project-structure/`, intended to be reviewed and committed with the
+application. It includes a deterministic source inventory, reusable document templates, and pages
+expanded with repository paths/symbols and coverage gaps. Generated/dependency folders, common
+secret/config files and files over 1 MB are excluded from semantic reading and listed when relevant.
+Reusable starting points are kept under `docs/project-structure/templates/` (module, endpoint, screen
+and data entity).
+Use `--force` to regenerate an existing guide; it replaces the standard starter pages but leaves
+additional module pages in place. If you choose a custom output directory, pass it to the next
+command as `--structure-dir`. These two commands support Copilot CLI and Claude Code only; they
+intentionally reject custom agents because their tool permissions cannot be limited by this CLI.
+The agents receive file-read access and write access scoped to the structure output directory only;
+they are not granted shell or network tools by these commands.
+
+### Decompose a work item into child Tasks
+
+This command uses the exported work item (including comments and downloaded attachments) plus every
+Markdown page in the project structure guide to propose a reviewable task plan. The first run is
+local-only and does **not** create Azure DevOps work items:
+
+```powershell
+azdo-wi decompose "https://dev.azure.com/myorg/MyProject/_workitems/edit/1234"
+```
+
+Review `.workitems/1234/decomposition/tasks.md`, `source-review.md` and `tasks.json`. Edit the JSON
+plan as needed and change its `"status"` from `"Draft"` to `"Approved"`. To create the approved items,
+specify the parent Story and the explicit write flag:
+
+```powershell
+azdo-wi decompose "https://dev.azure.com/myorg/MyProject/_workitems/edit/1234" --parent 5678 --create
+```
+
+If your process makes extra Task fields mandatory (error `TF401320 ... Required`), supply them with
+`--ba`, `--dev`, `--qc <user>` (Custom.BA/DEV/QC) or `--field <ReferenceName>=<value>`; the same values
+are applied to every created Task. Tasks are assigned to the `--dev` user (or `--assign <user>`);
+unassigned Tasks are hidden by taskboards filtered by person.
+
+This creates Azure DevOps **Task** work items beneath the parent Story (User Story, Product Backlog
+Item, Requirement or Story), and links them to the source item for traceability. The parent and
+source must be in the same project. Tasks inherit the Story's area and iteration paths, and declared
+task dependencies become Azure DevOps predecessor links. Creating requires an Azure DevOps credential with **Work Items
+(Read & Write)**; the generation-only step needs read access. A local receipt records completed
+creations so a retry can skip tasks already confirmed by Azure DevOps. Inspect the plan before
+approving it; an interrupted network request whose server-side result is unknown may require checking
+the Story before retrying.
+
+### Suggest a fix for a task or bug
+
+```powershell
+azdo-wi suggest-fix "https://dev.azure.com/myorg/MyProject/_workitems/edit/1234"
+```
+
+Run it in the application repository (ideally after `azdo-wi structure`). It exports the work item and
+its attachments, reads the structure docs and the relevant code, and writes a **read-only** proposal to
+`.workitems/<id>/suggest-fix/suggestion.md`: understanding, root cause with `path:line` evidence,
+step-by-step fix, alternatives, risks, test plan and open questions. The agent can only write that one
+file and never edits your source. Use `--structure-dir`, `--repo`, `--lang`, `--agent`, `--model`, and
+`--force` to regenerate. To then implement, use `azdo-wi fix`.
+
+### Plan first, then run: suggest-implement / suggest-revise
+
+```powershell
+azdo-wi suggest-implement 1234          # writes .workitems/1234/plan/implementation-plan.md (Status: Draft)
+# edit the plan, answer each "Answer:" under Open questions
+azdo-wi suggest-revise 1234 --note "Use the existing Tools pattern; skip Campaigns"   # optional, repeatable
+# when satisfied, change the plan's first line to: Status: Approved
+azdo-wi run 1234 --app-url https://localhost:5001
+```
+
+`suggest-implement` fetches the work item once and writes a reviewable plan (steps per file, UI/API
+impact, test and browser-verification scenarios, risks, open questions with recommendations). `suggest-revise`
+re-reads your edits, answers and optional `--note`, moves answered questions into Decisions, adds a
+Changelog entry and keeps the previous version in `plan/history/`. It always resets the first line to
+`Status: Draft`; only you approve. Once `Status: Approved`, `fix`/`verify`/`run` follow the plan, use its test
+scenarios, skip `get` (pass `--refresh` to re-fetch) and report deviations in the summary. A Draft plan
+blocks `fix`/`run` unless you pass `--no-plan`. Without a plan, nothing changes.
+
+The selected AI agent receives the work item, attachments and repository documentation/code as
+context. Confirm your organization permits that data to be processed by that agent. Binary files the
+agent cannot inspect are called out in `source-review.md`; do not assume an unreadable attachment
+was considered.
 
 ### Fix, test in the browser, review
 

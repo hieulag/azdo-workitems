@@ -17,18 +17,22 @@ public static class BrowserSession
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "AzdoTool", "browser-profile");
 
-    public static string BuildPlaywrightConfig(WorkspacePaths paths, EvidenceMode mode, bool headless)
+    public static string BuildPlaywrightConfig(WorkspacePaths paths, EvidenceMode mode, bool headless) =>
+        BuildPlaywrightConfig(paths.Evidence, mode == EvidenceMode.Screenshot ? null : paths.Videos, headless);
+
+    // Same signed-in profile, optional video; used by verify and by the discovery steps (no video).
+    public static string BuildPlaywrightConfig(string outputDir, string? videoDir, bool headless)
     {
         var context = new JsonObject
         {
             ["viewport"] = CaptureSize(),
             ["ignoreHTTPSErrors"] = true,
         };
-        if (mode != EvidenceMode.Screenshot)
+        if (videoDir is not null)
         {
             context["recordVideo"] = new JsonObject
             {
-                ["dir"] = paths.Videos,
+                ["dir"] = videoDir,
                 ["size"] = CaptureSize(),
             };
         }
@@ -42,7 +46,7 @@ public static class BrowserSession
                 ["launchOptions"] = new JsonObject { ["channel"] = "msedge", ["headless"] = headless },
                 ["contextOptions"] = context,
             },
-            ["outputDir"] = paths.Evidence,
+            ["outputDir"] = outputDir,
         };
         return config.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
     }
@@ -50,7 +54,7 @@ public static class BrowserSession
     private static JsonObject CaptureSize() => new() { ["width"] = CaptureWidth, ["height"] = CaptureHeight };
 
     // Copilot CLI wants type "local" and an explicit tool list; other clients use plain stdio.
-    public static string BuildMcpConfig(string playwrightConfigPath, bool copilotFormat)
+    public static string BuildMcpConfig(string playwrightConfigPath, bool copilotFormat, bool includeFigma = false)
     {
         var server = new JsonObject
         {
@@ -63,7 +67,17 @@ public static class BrowserSession
             server["tools"] = new JsonArray("*");
         }
 
-        var root = new JsonObject { ["mcpServers"] = new JsonObject { ["playwright"] = server } };
+        var servers = new JsonObject { ["playwright"] = server };
+        if (includeFigma)
+        {
+            // Remote Figma MCP server; the agent CLI handles the one-time OAuth sign-in.
+            var figma = new JsonObject { ["type"] = "http", ["url"] = "https://mcp.figma.com/mcp" };
+            if (copilotFormat)
+                figma["tools"] = new JsonArray("*");
+            servers["figma"] = figma;
+        }
+
+        var root = new JsonObject { ["mcpServers"] = servers };
         return root.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
     }
 }
