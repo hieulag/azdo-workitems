@@ -141,6 +141,9 @@ logic, events, UI, config, tests). Review and commit them. Idea adapted from
   (`missing` exits non-zero; `moved`/`ambiguous` are warnings). Use them in CI to catch drift.
 - `azdo-wi flows touched [--base <ref>]` lists the flows whose files your diff changed; `review` includes the same
   "Business flows touched" section.
+- With more than 12 structure docs, `suggest-fix`/`suggest-implement`/`suggest-revise` only list the overview docs plus
+  the docs most relevant to the work item (fewer tokens); pass `--all-docs` to list everything. `decompose` always lists all.
+- `azdo-wi structure --check` reports repository paths quoted in the structure docs that no longer exist (exit 1).
 
 ### Explain all code changes for review: walkthrough
 

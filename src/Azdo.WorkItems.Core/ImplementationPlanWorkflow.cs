@@ -9,7 +9,8 @@ public sealed record PlanOptions(
     string? StructureDir = null,
     bool Force = false,
     bool Refresh = false,
-    string? Note = null);
+    string? Note = null,
+    bool AllDocs = false);
 
 public static class ImplementationPlanWorkflow
 {
@@ -30,6 +31,7 @@ public static class ImplementationPlanWorkflow
             WorkItemDecompositionWorkflow.RenderAttachmentIndex(paths.WorkDir, paths.RepoDir, markdown, reference.Id), ct);
         var structureDocs = ImplementationPlan.StructureDocs(paths.RepoDir, options.StructureDir);
         WarnWithoutStructure(structureDocs);
+        structureDocs = StructureDocSelector.Select(paths.RepoDir, structureDocs, paths.Markdown, options.AllDocs);
         if (await DomainContext.WriteAsync(paths.RepoDir, options.StructureDir, paths.Markdown,
                 Path.Combine(paths.Directory, "domain-context.md"), ct) is { } domainContext)
             structureDocs = [.. structureDocs, domainContext];
@@ -71,6 +73,7 @@ public static class ImplementationPlanWorkflow
         await ExportAsync(reference, options, paths, options.Refresh, ct);
         var structureDocs = ImplementationPlan.StructureDocs(paths.RepoDir, options.StructureDir);
         WarnWithoutStructure(structureDocs);
+        structureDocs = StructureDocSelector.Select(paths.RepoDir, structureDocs, paths.Markdown, options.AllDocs);
         if (await DomainContext.WriteAsync(paths.RepoDir, options.StructureDir, paths.Markdown,
                 Path.Combine(paths.Directory, "domain-context.md"), ct) is { } domainContext)
             structureDocs = [.. structureDocs, domainContext];

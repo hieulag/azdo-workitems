@@ -12,6 +12,15 @@ internal static class ProjectCommands
 
         if (command == "structure")
         {
+            if (options.Flags.Contains("check"))
+            {
+                var stale = StructureDrift.Check(repo, options.Get("out"));
+                foreach (var item in stale)
+                    Console.WriteLine($"stale  {item.Doc}: `{item.Path}` no longer exists");
+                Console.WriteLine($"{stale.Count} stale reference(s).");
+                return stale.Count == 0 ? 0 : 1;
+            }
+
             if (options.Flags.Contains("create") || options.Get("parent") is not null)
                 throw new ArgumentException("'structure' does not accept --create or --parent.");
             var exitCode = await ProjectStructureWorkflow.RunAsync(new StructureOptions(
@@ -33,14 +42,14 @@ internal static class ProjectCommands
         if (command == "suggest-fix")
         {
             var suggestExit = await SuggestFixWorkflow.RunAsync(reference, new SuggestFixOptions(
-                repo, agent, model, language, options.Get("org"), options.Get("structure-dir"), force));
+                repo, agent, model, language, options.Get("org"), options.Get("structure-dir"), force, options.Flags.Contains("all-docs")));
             PrintExit("suggest-fix", suggestExit);
         }
         if (command is "suggest-implement" or "suggest-revise")
         {
             var planOptions = new PlanOptions(
                 repo, agent, model, language, options.Get("org"), options.Get("structure-dir"), force,
-                options.Flags.Contains("refresh"), options.Get("note"));
+                options.Flags.Contains("refresh"), options.Get("note"), options.Flags.Contains("all-docs"));
             var planExit = command == "suggest-implement"
                 ? await ImplementationPlanWorkflow.CreateAsync(reference, planOptions)
                 : await ImplementationPlanWorkflow.ReviseAsync(reference, planOptions);

@@ -94,6 +94,39 @@ public sealed class DomainKnowledgeTests : IDisposable
         Assert.Null(none);
     }
 
+    [Fact]
+    public void StructureDocSelector_KeepsOverviewAndRelevantDocsWhenMany()
+    {
+        var dir = Path.Combine(_root, "docs", "project-structure");
+        var docs = new List<string>();
+        foreach (var name in new[] { "README.md", "architecture.md" }.Concat(Enumerable.Range(0, 14).Select(i => $"mod{i}.md")))
+        {
+            var path = Path.Combine(dir, name);
+            File.WriteAllText(path, name == "mod3.md" ? "invoice payment gateway" : "unrelated words " + name);
+            docs.Add(path);
+        }
+        var workItem = Path.Combine(_root, "wi.md");
+        File.WriteAllText(workItem, "invoice payment gateway fails");
+
+        var selected = StructureDocSelector.Select(_root, docs, workItem);
+
+        Assert.True(selected.Count < docs.Count);
+        Assert.Contains(selected, d => d.EndsWith("README.md"));
+        Assert.Contains(selected, d => d.EndsWith("mod3.md"));
+        Assert.Equal(docs.Count, StructureDocSelector.Select(_root, docs, workItem, allDocs: true).Count);
+    }
+
+    [Fact]
+    public void StructureDrift_ReportsMissingQuotedPaths()
+    {
+        File.WriteAllText(Path.Combine(_root, "docs", "project-structure", "a.md"),
+            "See `src/EnrollmentService.cs` and `src/Gone.cs:12`.");
+
+        var stale = StructureDrift.Check(_root, null);
+
+        Assert.Equal(["src/Gone.cs"], stale.Select(s => s.Path));
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_root))

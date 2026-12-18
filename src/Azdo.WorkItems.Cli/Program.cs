@@ -26,6 +26,7 @@ const string Usage = """
     Project structure and work-item decomposition (run in the target application repository):
       azdo-wi structure [--repo <dir>] [--out <dir>] [--force]
                                                  inventory source files and generate linked architecture Markdown docs
+      azdo-wi structure --check [--out <dir>]    report repository paths quoted in the structure docs that no longer exist (drift; exit 1 if any)
       azdo-wi decompose <work-item-url|id> [--repo <dir>] [--structure-dir <dir>]
                                                  read work item + attachments and project docs; write a Draft task plan only
       azdo-wi decompose <work-item-url|id> --create --parent <story-id>
@@ -75,6 +76,7 @@ const string Usage = """
       --create           explicitly create tasks from an Approved local decomposition plan
       --parent <id>       parent User Story/PBI/Requirement ID; required with decompose --create
       --structure-dir <dir> project structure docs directory (default docs/project-structure)
+      --all-docs          list every structure doc to the agent (default: only overview + docs relevant to the work item when there are many)
       --out <dir>         output directory for structure docs (default docs/project-structure)
       --force             regenerate existing local docs/plan; never creates remote work items
       --ba/--dev/--qc <user>  fill required Custom.BA/DEV/QC fields on created Tasks (email or display name)
@@ -109,6 +111,10 @@ try
         throw new ArgumentException("--base is only supported for 'walkthrough' and 'flows touched'.");
     if (options.Get("note") is not null && command != "suggest-revise")
         throw new ArgumentException("--note is only supported for 'suggest-revise'.");
+    if (options.Flags.Contains("check") && command != "structure")
+        throw new ArgumentException("--check is only supported for 'structure'.");
+    if (options.Flags.Contains("all-docs") && command is not ("suggest-fix" or "suggest-implement" or "suggest-revise"))
+        throw new ArgumentException("--all-docs is only supported for 'suggest-fix', 'suggest-implement' and 'suggest-revise'.");
     if (options.Flags.Contains("assess") && command is not ("implement" or "verify" or "run"))
         throw new ArgumentException("--assess is only supported for implement, verify, or run with automatic Copilot routing.");
     switch (command)
@@ -176,7 +182,7 @@ static Options ParseOptions(string[] args)
         {
             options.Positional.Add(args[i]);
         }
-        else if (args[i] is "--quiet" or "--json" or "--no-usage" or "--headless" or "--post" or "--preview" or "--clean-local" or "--assess" or "--no-assess" or "--allow-dev-data" or "--force" or "--create" or "--no-plan" or "--refresh" or "--skip-verify" or "--no-repair")
+        else if (args[i] is "--quiet" or "--json" or "--no-usage" or "--headless" or "--post" or "--preview" or "--clean-local" or "--assess" or "--no-assess" or "--allow-dev-data" or "--force" or "--create" or "--no-plan" or "--refresh" or "--skip-verify" or "--no-repair" or "--all-docs" or "--check")
         {
             options.Flags.Add(args[i][2..]);
         }

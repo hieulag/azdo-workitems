@@ -7,7 +7,8 @@ public sealed record SuggestFixOptions(
     string Language = "Vietnamese",
     string? OrgOverride = null,
     string? StructureDir = null,
-    bool Force = false);
+    bool Force = false,
+    bool AllDocs = false);
 
 public static class SuggestFixWorkflow
 {
@@ -37,7 +38,7 @@ public static class SuggestFixWorkflow
 
         var structureDir = Path.GetFullPath(Path.Combine(repo,
             options.StructureDir ?? Path.Combine("docs", "project-structure")));
-        var structureDocs = Directory.Exists(structureDir)
+        IReadOnlyList<string> structureDocs = Directory.Exists(structureDir)
             ? Directory.EnumerateFiles(structureDir, "*.md", SearchOption.AllDirectories)
                 .Order(StringComparer.OrdinalIgnoreCase)
                 .Select(file => Path.GetRelativePath(repo, file).Replace('\\', '/'))
@@ -47,6 +48,7 @@ public static class SuggestFixWorkflow
             Console.Error.WriteLine(
                 $"Warning: no project structure docs in '{structureDir}'. Run 'azdo-wi structure' first for a better analysis.");
 
+        structureDocs = StructureDocSelector.Select(repo, structureDocs, exported.MarkdownPath, options.AllDocs);
         if (await DomainContext.WriteAsync(repo, options.StructureDir, exported.MarkdownPath,
                 Path.Combine(outputDir, "domain-context.md"), ct) is { } domainContext)
             structureDocs = [.. structureDocs, domainContext];
