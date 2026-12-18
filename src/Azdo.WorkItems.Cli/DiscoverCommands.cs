@@ -7,7 +7,7 @@ internal static class DiscoverCommands
         var o = new DiscoveryOptions(
             Path.GetFullPath(options.Get("repo") ?? Directory.GetCurrentDirectory()),
             AgentRunner.ResolveAgent(options.Get("agent")),
-            options.Get("model") is "default" ? null : options.Get("model"),
+            options.ModelSpec is "default" ? null : options.ModelSpec,
             options.Get("lang") ?? "Vietnamese",
             options.Get("app-url"),
             options.Get("scope"),

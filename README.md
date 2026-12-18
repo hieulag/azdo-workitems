@@ -119,7 +119,28 @@ its attachments, reads the structure docs and the relevant code, and writes a **
 `.workitems/<id>/suggest-fix/suggestion.md`: understanding, root cause with `path:line` evidence,
 step-by-step fix, alternatives, risks, test plan and open questions. The agent can only write that one
 file and never edits your source. Use `--structure-dir`, `--repo`, `--lang`, `--agent`, `--model`, and
-`--force` to regenerate. To then implement, use `azdo-wi fix`.
+`--force` to regenerate. To then implement, use `azdo-wi implement`.
+
+### Copilot Fusion
+
+`--model fusion [--fusion-tier standard|high|max]` passes Copilot Fusion (automatic model/pattern
+selection) to Copilot CLI; per GitHub's docs paid plans get 30% off model costs until 2026-12-31.
+Copilot agent only; it is the default and `--model <id>` overrides it.
+
+### Explain all code changes for review: walkthrough
+
+```powershell
+azdo-wi walkthrough 1234              # changes vs HEAD, with work item #1234 as context
+azdo-wi walkthrough --base main       # everything that differs from main, no work item
+```
+
+Run it in the repository after the AI changed the code. It collects the diff (tracked + untracked files,
+excluding `.workitems`) and has the agent write `.workitems/<id|local>/walkthrough/walkthrough.md`:
+big picture (with Mermaid diagram), a change map of every file, themes with purpose **before vs after**
+and a concrete example, directly/indirectly affected classes and callers, risks and scope creep,
+test coverage, suggested review order and open questions. The agent is read-only except for that
+folder. Run `azdo-wi get 1234` first if you want it to compare against the requirement. Options:
+`--base <git-ref>`, `--structure-dir`, `--repo`, `--lang`, `--agent`, `--model`.
 
 ### Plan first, then run: suggest-implement / suggest-revise
 
@@ -135,9 +156,9 @@ azdo-wi run 1234 --app-url https://localhost:5001
 impact, test and browser-verification scenarios, risks, open questions with recommendations). `suggest-revise`
 re-reads your edits, answers and optional `--note`, moves answered questions into Decisions, adds a
 Changelog entry and keeps the previous version in `plan/history/`. It always resets the first line to
-`Status: Draft`; only you approve. Once `Status: Approved`, `fix`/`verify`/`run` follow the plan, use its test
+`Status: Draft`; only you approve. Once `Status: Approved`, `implement`/`verify`/`run` follow the plan, use its test
 scenarios, skip `get` (pass `--refresh` to re-fetch) and report deviations in the summary. A Draft plan
-blocks `fix`/`run` unless you pass `--no-plan`. Without a plan, nothing changes.
+blocks `implement`/`run` unless you pass `--no-plan`. Without a plan, nothing changes.
 
 The selected AI agent receives the work item, attachments and repository documentation/code as
 context. Confirm your organization permits that data to be processed by that agent. Binary files the
@@ -151,12 +172,12 @@ Run these inside the repository you want to change (or pass `--repo`). Everythin
 
 | Command | What it does |
 | --- | --- |
-| `azdo-wi fix <url>` | `get`, then an AI agent implements the fix, builds and runs relevant tests, and writes `summary.md` |
-| `azdo-wi verify <url> --app-url <url> [--start "<cmd>"]` | The agent builds/runs the app, tests the fix in Edge via Playwright MCP, records video and screenshots to `evidence/`, writes `test-report.md` |
+| `azdo-wi implement <url>` (alias `fix`) | `get`, then an AI agent implements the fix, builds and runs relevant tests, and writes `summary.md` |
+| `azdo-wi verify <url> --app-url <url> [--start "<cmd>"]` | The agent builds/runs the app, tests the fix in Edge via Playwright MCP, checks relevant API responses (status and safe body fields) with a bounded wait, records video/screenshots, and writes `test-report.md` |
 | `azdo-wi review <url>` | Builds `review.md`: explanation, test report, evidence and `git diff` |
 | `azdo-wi post <url> --preview` | Previews a single verification run's structured comment and selected attachments without changing Azure DevOps |
 | `azdo-wi post <url> [--run-id <id>] [--clean-local]` | Publishes one comment with ordered screenshots, one video and the test report (needs Work Items Write) |
-| `azdo-wi run <url> --app-url <url> [--post]` | Full flow: get, fix, verify, review (and post with `--post`) |
+| `azdo-wi run <url> --app-url <url> [--post] [--skip-verify]` | Full flow: get, implement, verify, review (and post with `--post`); `--skip-verify` skips the browser test for backend-only tasks, no `--app-url` needed |
 | `azdo-wi login --url <app url>` | Sign in once (including MFA) in the browser profile used by `verify` |
 
 Options: `--agent copilot|claude|"<command>"` (default `copilot`, or env `AZDO_AGENT`), `--model`,
@@ -164,7 +185,9 @@ Options: `--agent copilot|claude|"<command>"` (default `copilot`, or env `AZDO_A
 
 Video captures the 1920×1080 browser viewport. Use `--mode both` for full-page screenshots as well.
 Pass the exact startup command from the repo root, including the HTTPS launch profile if needed.
-The agent checks that `--app-url` responds before opening the browser.
+The agent checks that `--app-url` responds before opening the browser. For actions that call an API,
+the test report distinguishes a missing request, a request with no response, and an unexpected HTTP
+status or response body; it waits at most 30 seconds and does not retry potentially mutating actions.
 
 Verification output is isolated in `.workitems/<id>/runs/<run-id>/`. Preview before publishing and
 pass the same `--run-id` when posting. With `--clean-local`, only published files are deleted after
@@ -183,7 +206,12 @@ checks cleanup. `FAIL` and `BLOCKED` return a nonzero verification exit code.
 
 ### Token usage
 
-Starting with CLI 1.6.0 (.NET 10), `fix`, `verify`, and `run` discover available models from the signed-in Copilot
+**Default model: Copilot Fusion.** With `--agent copilot`, every command that runs an agent now uses
+`--model fusion --fusion-tier standard` unless you pass `--model <id>` (pin a model), `--model default`
+(Copilot's own default) or `--model auto` (this tool's economy/standard router, described next).
+`--fusion-tier high|max` raises Fusion's effort.
+
+Starting with CLI 1.6.0 (.NET 10), `implement`, `verify`, and `run` with `--model auto` discover available models from the signed-in Copilot
 account and choose economy/standard tiers by catalog pricing and capabilities. The default
 router can assess eligible ambiguous tasks once per command using only locally derived signals,
 not ticket text. Assessment failure falls back to local routing; its usage is reported separately.
@@ -191,7 +219,7 @@ Use `--no-assess` to skip the extra model call, `--model <id>` to pin a model, o
 to delegate to Copilot without discovery. `AZDO_MODEL_ECONOMY` and `AZDO_MODEL_STANDARD`
 are optional overrides validated against the account's catalog.
 
-`fix`, `verify`, and `run` record actual usage when using a version of Copilot CLI that supports
+`implement`, `verify`, and `run` record actual usage when using a version of Copilot CLI that supports
 `--usage-output-file`. Run `azdo-wi usage 3375` to see model selection, actual models, each step, each run, and the work item's
 measured total; add `--json` to export the report. Files are stored in `.workitems/<id>/usage/`.
 Missing stats are not counted as zero. This does not include VS Code Chat sessions or other agents.

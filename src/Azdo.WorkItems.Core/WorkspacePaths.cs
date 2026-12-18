@@ -13,6 +13,7 @@ public record WorkspacePaths(string RepoDir, int Id, string? RunId = null)
     public string Summary => Path.Combine(Dir, "summary.md");
     public string TestReport => Path.Combine(RunDir, "test-report.md");
     public string Review => Path.Combine(RunDir, "review.md");
+    public string Repair => Path.Combine(RunDir, "repair.md");
     public string PromptsDir => Path.Combine(RunDir, "prompts");
     public string UsageDir => Path.Combine(Dir, "usage");
 

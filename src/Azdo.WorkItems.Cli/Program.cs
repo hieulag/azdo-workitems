@@ -7,15 +7,18 @@ const string Usage = """
       azdo-wi get <url|id> [--out <dir>] [--org <url>] [--quiet]
       azdo-wi mine [--org <url>] [--project <name>]
 
-      azdo-wi fix    <url|id> [flow options]     get the task, then let the agent implement the fix
+      azdo-wi implement <url|id> [flow options]  get the task, then let the agent implement it (alias: fix)
       azdo-wi verify <url|id> --app-url <url> [flow options]
                                                  agent builds/runs the app, tests it in Edge, records video/screenshots
       azdo-wi review <url|id> [--repo <dir>] [--run-id <id>]
                                                  write the local review (explanation + evidence + diff)
       azdo-wi post   <url|id> [--repo <dir>] [--run-id <id>] [--preview | --clean-local]
                                                  publish one run's evidence and test report, with one comment
-      azdo-wi run    <url|id> --app-url <url> [--post] [flow options]
-                                                 get -> fix -> verify -> review (-> post)
+      azdo-wi repair <url|id> [--run-id <id>] [flow options]
+                                                 analyse why a verify run FAILED and fix the code (refuses BLOCKED/PASS runs); run 'verify' again after
+      azdo-wi run    <url|id> --app-url <url> [--post] [--skip-verify] [--no-repair] [flow options]
+                                                 get -> implement -> verify (-> repair -> verify once on FAIL, never on BLOCKED) -> review (-> post);
+                                                 --skip-verify for changes without UI, --no-repair to stop after a failed verify
       azdo-wi usage  <url|id> [--repo <dir>] [--json]
                                                  show measured token usage by step, run and task
       azdo-wi login  --url <url>                 sign in once (MFA) in the browser profile used by 'verify'
@@ -33,6 +36,9 @@ const string Usage = """
                                                  write a reviewable implementation plan (.workitems/<id>/plan/implementation-plan.md, Status: Draft)
       azdo-wi suggest-revise <work-item-url|id> [--note "<text>"] [--refresh]
                                                  re-read your edits/answers in the plan and rewrite it (previous version kept in plan/history)
+      azdo-wi walkthrough [<work-item-url|id>] [--repo <dir>] [--base <git-ref>] [--structure-dir <dir>]
+                                                 explain ALL code changes (before/after, examples, affected classes, risks) in
+                                                 .workitems/<id|local>/walkthrough/walkthrough.md so you can review AI work quickly (changes no code)
       (set the plan's first line to 'Status: Approved'; fix/verify/run then follow it, skip 'get', and accept --no-plan / --refresh)
 
     Discover -> Spec -> Build (for ideas without a requirement yet; run in the app repo):
@@ -48,7 +54,8 @@ const string Usage = """
     Flow options:
       --repo <dir>       repository to work in (default: current directory)
       --agent <name>     copilot (default), claude, or a custom command; env AZDO_AGENT
-      --model <name>     override automatic Copilot routing with a model ID or 'default' for Copilot's own default
+      --model <name>     model ID; default is Copilot Fusion ('fusion'). 'default' = Copilot's own default; 'auto' = this tool's economy/standard routing
+      --fusion-tier <t>  Fusion effort level: standard (default) | high | max
       --no-assess        use local model routing only (by default ambiguous tasks may use one AI assessment)
       --app-url <url>    URL of the running app to test
       --start <command> how to build and start the app (optional hint for the agent)
@@ -75,6 +82,12 @@ try
 {
     var options = ParseOptions(args.Skip(1).ToArray());
     var command = args.FirstOrDefault();
+    if (command == "fix")
+        command = "implement";
+    if (options.Flags.Contains("skip-verify") && command != "run")
+        throw new ArgumentException("--skip-verify is only supported for 'run'.");
+    if (options.Flags.Contains("no-repair") && command != "run")
+        throw new ArgumentException("--no-repair is only supported for 'run'.");
     if (options.Flags.Contains("allow-dev-data") && command is not ("verify" or "run"))
         throw new ArgumentException("--allow-dev-data is only supported for verify or run.");
     if (options.Flags.Contains("create") && command != "decompose")
@@ -83,23 +96,26 @@ try
         throw new ArgumentException("--parent is only supported for 'decompose --create'.");
     if (command != "decompose" && new[] { "ba", "dev", "qc", "field", "assign" }.Any(key => options.Get(key) is not null))
         throw new ArgumentException("--ba, --dev, --qc, --assign and --field are only supported for 'decompose --create'.");
-    if (options.Get("structure-dir") is not null && command is not ("decompose" or "suggest-fix" or "suggest-implement" or "suggest-revise"))
-        throw new ArgumentException("--structure-dir is only supported for 'decompose', 'suggest-fix', 'suggest-implement' and 'suggest-revise'.");
+    if (options.Get("structure-dir") is not null && command is not ("decompose" or "suggest-fix" or "suggest-implement" or "suggest-revise" or "walkthrough"))
+        throw new ArgumentException("--structure-dir is only supported for 'decompose', 'suggest-fix', 'suggest-implement', 'suggest-revise' and 'walkthrough'.");
+    if (options.Get("base") is not null && command != "walkthrough")
+        throw new ArgumentException("--base is only supported for 'walkthrough'.");
     if (options.Get("note") is not null && command != "suggest-revise")
         throw new ArgumentException("--note is only supported for 'suggest-revise'.");
-    if (options.Flags.Contains("assess") && command is not ("fix" or "verify" or "run"))
-        throw new ArgumentException("--assess is only supported for fix, verify, or run with automatic Copilot routing.");
+    if (options.Flags.Contains("assess") && command is not ("implement" or "verify" or "run"))
+        throw new ArgumentException("--assess is only supported for implement, verify, or run with automatic Copilot routing.");
     switch (command)
     {
         case "get" when options.Positional.Count == 1:
             return await GetAsync(options);
         case "mine" when options.Positional.Count == 0:
             return await MineAsync(options);
-        case "fix" or "verify" or "review" or "post" or "run" when options.Positional.Count == 1:
+        case "implement" or "verify" or "review" or "post" or "run" or "repair" when options.Positional.Count == 1:
             return await FlowCommands.RunAsync(command, options);
         case "explore" when options.Positional.Count == 0:
         case "spec" or "design" or "build" when options.Positional.Count == 1:
             return await DiscoverCommands.RunAsync(command, options);
+        case "walkthrough" when options.Positional.Count <= 1:
         case "structure" when options.Positional.Count == 0:
         case "decompose" or "suggest-fix" or "suggest-implement" or "suggest-revise" when options.Positional.Count == 1:
             return await ProjectCommands.RunAsync(command, options);
@@ -150,7 +166,7 @@ static Options ParseOptions(string[] args)
         {
             options.Positional.Add(args[i]);
         }
-        else if (args[i] is "--quiet" or "--json" or "--no-usage" or "--headless" or "--post" or "--preview" or "--clean-local" or "--assess" or "--no-assess" or "--allow-dev-data" or "--force" or "--create" or "--no-plan" or "--refresh")
+        else if (args[i] is "--quiet" or "--json" or "--no-usage" or "--headless" or "--post" or "--preview" or "--clean-local" or "--assess" or "--no-assess" or "--allow-dev-data" or "--force" or "--create" or "--no-plan" or "--refresh" or "--skip-verify" or "--no-repair")
         {
             options.Flags.Add(args[i][2..]);
         }
@@ -174,4 +190,16 @@ internal class Options
     public HashSet<string> Flags { get; } = [];
 
     public string? Get(string key) => Values.GetValueOrDefault(key);
+
+    // Copilot Fusion is the default for the copilot agent; --model overrides it ('default' = Copilot's own default).
+    public string? ModelSpec
+    {
+        get
+        {
+            var model = Get("model");
+            if (model is null && AgentRunner.ResolveAgent(Get("agent")).Trim().Equals("copilot", StringComparison.OrdinalIgnoreCase))
+                model = AgentRunner.FusionModel;
+            return AgentRunner.ApplyFusionTier(model, Get("fusion-tier"));
+        }
+    }
 }

@@ -28,6 +28,27 @@ dotnet tool update -g Azdo.WorkItems.Mcp --add-source .\nupkg
 
 Gỡ: `dotnet tool uninstall -g Azdo.WorkItems.Cli` (và `Azdo.WorkItems.Mcp`).
 
+### Build và cài tool global (máy mới hoặc sau khi sửa code)
+
+Yêu cầu: .NET 10 SDK (CLI nhắm `net10.0`), `git`, và Copilot CLI (`copilot`) nếu dùng agent mặc định.
+
+```powershell
+cd D:\Datatyk\AzdoWorkItemTool
+dotnet pack -c Release -o nupkg
+
+# Cài lần đầu
+dotnet tool install -g Azdo.WorkItems.Cli --add-source .\nupkg --prerelease
+dotnet tool install -g Azdo.WorkItems.Mcp --add-source .\nupkg --prerelease
+
+# Cập nhật khi đã cài (bản hiện tại là preview nên cần --prerelease)
+dotnet tool update -g Azdo.WorkItems.Cli --add-source .\nupkg --prerelease
+dotnet tool update -g Azdo.WorkItems.Mcp --add-source .\nupkg --prerelease
+
+azdo-wi          # in hướng dẫn nếu cài thành công
+```
+
+Nếu `azdo-wi` không nhận ra, mở terminal mới để nhận `%USERPROFILE%\.dotnet\tools` trong PATH. Muốn cài đúng một bản, thêm `--version <số-phiên-bản>` (số phiên bản lấy trong `Directory.Build.props`). Nếu `dotnet pack` bị lỗi vì đã có file cũ, tăng `<Version>` trong `Directory.Build.props` rồi pack lại. Chỉ cài được bản đã được pack ra `nupkg`.
+
 ## 2. Xác thực
 
 Chọn một trong hai cách. Tool tự thử theo thứ tự này.
@@ -158,7 +179,26 @@ Agent được phép đọc nội dung work item và attachment theo yêu cầu 
 azdo-wi suggest-fix "https://dev.azure.com/myorg/MyProject/_workitems/edit/1234"
 ```
 
-Chạy trong repo ứng dụng (nên chạy `azdo-wi structure` trước). Lệnh lấy work item + attachment, đọc các file md structure và code liên quan, rồi ghi **đề xuất chỉ-đọc** vào `.workitems/<id>/suggest-fix/suggestion.md`: hiểu yêu cầu, nguyên nhân gốc (kèm `path:line`), các bước fix, phương án khác, rủi ro, kế hoạch test và câu hỏi mở. Agent chỉ ghi được đúng file đó và không sửa source của bạn. Dùng `--force` để sinh lại, `--structure-dir`, `--repo`, `--lang`, `--agent`, `--model` nếu cần. Muốn tự động implement thì dùng `azdo-wi fix`.
+Chạy trong repo ứng dụng (nên chạy `azdo-wi structure` trước). Lệnh lấy work item + attachment, đọc các file md structure và code liên quan, rồi ghi **đề xuất chỉ-đọc** vào `.workitems/<id>/suggest-fix/suggestion.md`: hiểu yêu cầu, nguyên nhân gốc (kèm `path:line`), các bước fix, phương án khác, rủi ro, kế hoạch test và câu hỏi mở. Agent chỉ ghi được đúng file đó và không sửa source của bạn. Dùng `--force` để sinh lại, `--structure-dir`, `--repo`, `--lang`, `--agent`, `--model` nếu cần. Muốn tự động implement thì dùng `azdo-wi implement`.
+
+### Dùng Copilot Fusion để tiết kiệm chi phí
+
+```powershell
+azdo-wi walkthrough 1234                                   # mặc định đã là Fusion Standard
+azdo-wi implement 1234 --fusion-tier high                  # standard | high | max
+azdo-wi implement 1234 --model gpt-5                       # muốn model cụ thể thì truyền --model
+```
+
+Copilot Fusion là **mặc định** cho `--agent copilot`; truyền `--model <id>` để ghi đè. Tool truyền thẳng `--model fusion --fusion-tier <tier>` cho Copilot CLI, nên cần bản CLI có hỗ trợ Fusion. Khi đã đặt model (kể cả Fusion), tool bỏ qua cơ chế tự route economy/standard; muốn dùng lại thì thêm `--model auto`. Theo tài liệu GitHub, Fusion tự chọn model và cách chạy cho từng prompt (một model, cascade hoặc critique), và đến hết 31/12/2026 gói Copilot trả phí được giảm 30% chi phí model.
+
+### Giải thích toàn bộ thay đổi để review: walkthrough
+
+```powershell
+azdo-wi walkthrough 1234              # thay đổi so với HEAD, lấy work item #1234 làm ngữ cảnh
+azdo-wi walkthrough --base main       # mọi thứ khác main, không cần work item
+```
+
+Chạy trong repo sau khi AI đã sửa code. Lệnh gom diff (file đã track + file mới, trừ `.workitems`) rồi để agent ghi `.workitems/<id|local>/walkthrough/walkthrough.md`: bức tranh tổng thể (kèm sơ đồ Mermaid), bảng các file thay đổi, từng nhóm thay đổi với mục đích **trước vs sau** kèm ví dụ cụ thể, class/caller bị ảnh hưởng (trực tiếp và gián tiếp), rủi ro/thay đổi ngoài phạm vi, test coverage, thứ tự nên đọc file và câu hỏi mở. Agent chỉ ghi được trong thư mục đó, không sửa source. Chạy `azdo-wi get 1234` trước nếu muốn so với yêu cầu. Tuỳ chọn: `--base <git-ref>`, `--structure-dir`, `--repo`, `--lang`, `--agent`, `--model`.
 
 ### Lên kế hoạch trước, rồi mới run: suggest-implement / suggest-revise
 
@@ -172,7 +212,7 @@ azdo-wi run 1234 --app-url https://localhost:5001
 
 - `suggest-implement` lấy work item một lần, rồi viết plan để bạn duyệt: các bước theo file, ảnh hưởng UI/API, kịch bản test + kiểm tra trên trình duyệt, rủi ro, câu hỏi mở kèm khuyến nghị.
 - `suggest-revise` đọc lại phần bạn sửa/trả lời và `--note`, chuyển câu đã trả lời sang Decisions, ghi Changelog, giữ bản cũ ở `plan/history/`. Nó luôn đặt lại dòng đầu thành `Status: Draft`; chỉ bạn mới được duyệt.
-- Khi plan là `Status: Approved`, `fix`/`verify`/`run` sẽ làm theo plan, dùng kịch bản test của plan, **bỏ qua bước get** (thêm `--refresh` để lấy lại) và ghi mọi chỗ lệch plan vào summary. Plan còn Draft thì `fix`/`run` bị chặn trừ khi thêm `--no-plan`. Không có plan thì hành vi như cũ.
+- Khi plan là `Status: Approved`, `implement`/`verify`/`run` sẽ làm theo plan, dùng kịch bản test của plan, **bỏ qua bước get** (thêm `--refresh` để lấy lại) và ghi mọi chỗ lệch plan vào summary. Plan còn Draft thì `implement`/`run` bị chặn trừ khi thêm `--no-plan`. Không có plan thì hành vi như cũ.
 
 ## 4. Dùng qua MCP (Copilot tự gọi)
 
@@ -214,19 +254,20 @@ MCP cung cấp các tool sau; agent trong chat tự điều phối các bước,
 
 Lưu ý: file `.workitems` sẽ được lưu theo thư mục làm việc của MCP server, thường là thư mục workspace đang mở.
 
-## 4b. Luồng đầy đủ: get → fix → verify → review → post
+## 4b. Luồng đầy đủ: get → implement → verify → review → post
 
 Chạy các lệnh này trong thư mục gốc của repo cần sửa (hoặc dùng `--repo`). Mọi thứ nằm trong `.workitems\<id>\`.
 
 | Lệnh | Việc làm |
 | --- | --- |
 | `azdo-wi get <url>` | Lấy task về `.workitems\<id>.md` |
-| `azdo-wi fix <url>` | `get` rồi gọi AI agent sửa code, build, chạy test; agent ghi `summary.md` (nguyên nhân, thay đổi, cách test) |
-| `azdo-wi verify <url> --app-url https://localhost:5001 [--start "dotnet run"]` | Agent build/chạy app, mở Edge test đúng chức năng, quay video và chụp ảnh vào `evidence\`, ghi `test-report.md` |
+| `azdo-wi implement <url>` (bí danh cũ: `fix`) | `get` rồi gọi AI agent triển khai/sửa code, build, chạy test; agent ghi `summary.md` (nguyên nhân, thay đổi, cách test) |
+| `azdo-wi verify <url> --app-url https://localhost:5001 [--start "dotnet run"]` | Agent build/chạy app, mở Edge test đúng chức năng, kiểm tra response API liên quan (HTTP status và các trường body an toàn, chờ tối đa 30 giây), quay video/chụp ảnh vào `evidence\`, ghi `test-report.md` |
 | `azdo-wi review <url>` | Tạo `review.md`: giải thích + báo cáo test + evidence + `git diff` |
 | `azdo-wi post <url> --preview` | Xem trước comment và danh sách file sẽ đính kèm, không ghi lên Azure DevOps |
 | `azdo-wi post <url> [--run-id <id>] [--clean-local]` | Đăng kết quả của một lượt và tùy chọn dọn file đã đính kèm |
-| `azdo-wi run <url> --app-url ... [--post]` | Chạy cả 4 bước trên một lệnh, `--post` để đẩy kết quả lên work item |
+| `azdo-wi repair <url> [--run-id <id>]` | Phân tích vì sao lần verify **FAIL** rồi sửa code (ghi `repair.md`, bổ sung `summary.md`). Từ chối run `BLOCKED`/`PASS`. Sau đó chạy lại `verify` |
+| `azdo-wi run <url> --app-url ... [--post] [--skip-verify] [--no-repair]` | Chạy cả 4 bước trên một lệnh, `--post` để đẩy kết quả lên work item. Nếu verify **FAIL** thì tự `repair` rồi verify lại đúng 1 lần (không làm với `BLOCKED` để tiết kiệm credit; `--no-repair` để tắt). `--skip-verify` bỏ bước verify (không cần `--app-url`) cho task chỉ đổi backend, không có giao diện để quay |
 | `azdo-wi login --url <url app>` | Đăng nhập một lần (MFA) vào profile Edge dùng cho `verify` |
 
 Tùy chọn: `--agent copilot|claude|"<lệnh khác>"` (mặc định `copilot`, hoặc biến `AZDO_AGENT`), `--model`, `--mode video|screenshot|both`, `--lang` (mặc định Vietnamese), `--headless`, `--repo`.
@@ -255,6 +296,7 @@ Ghi chú:
 - Nếu phiên hết hạn giữa chừng, agent sẽ báo cần đăng nhập và chờ tối đa 10 phút: bạn đăng nhập ngay trong cửa sổ Edge đang mở và duyệt MFA.
 - `post` ghi lên work item, cần quyền Work Items (Read & Write). `az login` bằng tài khoản công ty là đủ; PAT thì phải cấp thêm quyền Write.
 - `run` vẫn tạo `review.md` ngay cả khi bước `verify` thất bại, để bạn xem được lý do.
+- Với thao tác có gọi API, `test-report.md` ghi rõ request có được gửi không, response đã về chưa, method/route đã lược bỏ thông tin nhạy cảm, HTTP status và các trường response mong đợi/thực tế. Nếu request không xuất hiện, response chờ quá 30 giây, status/body sai hoặc UI không khớp response, kết quả là `FAIL`; agent không lặp lại thao tác có thể ghi dữ liệu chỉ để thử lại.
 - Agent không commit hay push; bạn tự xem diff rồi commit.
 - Giữ `.workitems/` trong `.gitignore` của repo đích. `run --post` là lựa chọn đăng ngay, không tự xóa file; dùng luồng xem trước ở trên nếu cần duyệt ảnh/video.
 
@@ -272,7 +314,9 @@ azdo-wi verify "<url task>" --app-url https://localhost:8009 --start "dotnet run
 
 ### Chọn model theo độ khó
 
-Từ CLI 1.6.0 (cần .NET 10), `fix`, `verify` và `run` mặc định tự lấy danh sách model của tài khoản Copilot CLI đang đăng nhập. Không cần đặt biến môi trường hoặc truyền `--model auto --assess`.
+**Mặc định là Copilot Fusion.** Với `--agent copilot`, mọi lệnh chạy agent đều dùng `--model fusion --fusion-tier standard` trừ khi bạn truyền `--model <id>` (chọn model cụ thể), `--model default` (mặc định của Copilot) hoặc `--model auto` (bộ route economy/standard riêng của tool, mô tả bên dưới). Dùng `--fusion-tier high|max` để tăng mức nỗ lực.
+
+Từ CLI 1.6.0 (cần .NET 10), `implement`, `verify` và `run` khi truyền `--model auto` sẽ tự lấy danh sách model của tài khoản Copilot CLI đang đăng nhập. Không cần đặt biến môi trường hoặc truyền `--assess`.
 
 ```powershell
 azdo-wi run "<url task>" --app-url https://localhost:8009 --start "dotnet run --project .\AI.Web --launch-profile https"
@@ -284,7 +328,7 @@ Dùng `--no-assess` để vẫn tự chọn model nhưng không gọi AI đánh 
 
 ### Thống kê token theo task
 
-Với agent mặc định `copilot`, CLI lưu thống kê thực tế do Copilot CLI trả về cho mỗi bước `fix` và `verify`. `run` gộp hai bước vào cùng một lượt; chạy lại tạo lượt mới. `get`, `review` và `post` không gọi model.
+Với agent mặc định `copilot`, CLI lưu thống kê thực tế do Copilot CLI trả về cho mỗi bước `implement` và `verify`. `run` gộp hai bước vào cùng một lượt; chạy lại tạo lượt mới. `get`, `review` và `post` không gọi model.
 
 ```powershell
 azdo-wi usage 3375
@@ -293,7 +337,7 @@ azdo-wi usage 3375 --json
 
 Kết quả gồm từng bước, từng lượt và tổng phần đã đo của task trong repo hiện tại. Từng bước ghi model được yêu cầu, lý do chọn và model thực tế do Copilot CLI báo cáo. Tổng token = input + output; cache read/write và reasoning được hiển thị riêng, không cộng lại. AI credits là số riêng. File gốc ở `.workitems\<id>\usage\`. Bước không có số liệu được báo là thiếu, không tính thành 0. Có thể thêm `--repo` khi chạy từ thư mục khác.
 
-Cần Copilot CLI có `--usage-output-file`. Với bản cũ, cập nhật Copilot CLI hoặc dùng `--no-usage` cho `fix`, `verify` và `run`. Không tự nhập số liệu lịch sử, phiên Copilot Chat qua MCP, Claude hoặc agent tùy chỉnh.
+Cần Copilot CLI có `--usage-output-file`. Với bản cũ, cập nhật Copilot CLI hoặc dùng `--no-usage` cho `implement`, `verify` và `run`. Không tự nhập số liệu lịch sử, phiên Copilot Chat qua MCP, Claude hoặc agent tùy chỉnh.
 
 ## 5. Checklist test thử
 

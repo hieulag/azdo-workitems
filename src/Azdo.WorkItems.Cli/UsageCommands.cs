@@ -15,7 +15,7 @@ internal static class UsageCommands
             foreach (var directory in Directory.EnumerateDirectories(paths.UsageDir).Order(StringComparer.Ordinal))
             {
                 var flow = Path.GetFileName(directory).Split('-')[^1];
-                if (flow is "fix" or "verify" or "run")
+                if (flow is "implement" or "fix" or "verify" or "run")
                     runs.Add(CopilotUsage.ReadRun(directory, flow));
             }
         }

@@ -14,6 +14,40 @@ public static class AgentRunner
         : Environment.GetEnvironmentVariable(AgentVariable) is { Length: > 0 } fromEnv ? fromEnv
         : "copilot";
 
+    public const string FusionModel = "fusion";
+    private static readonly string[] FusionTiers = ["standard", "high", "max"];
+
+    // Copilot Fusion is selected as "fusion" or "fusion:<tier>"; the CLI wants --model fusion --fusion-tier <tier>.
+    public static string? ApplyFusionTier(string? model, string? tier)
+    {
+        var isFusion = model is not null && (model.Equals(FusionModel, StringComparison.OrdinalIgnoreCase));
+        if (tier is null)
+            return model;
+        if (!isFusion)
+            throw new ArgumentException("--fusion-tier requires --model fusion.");
+        if (!FusionTiers.Contains(tier.ToLowerInvariant()))
+            throw new ArgumentException("--fusion-tier must be standard, high or max.");
+        return $"{FusionModel}:{tier.ToLowerInvariant()}";
+    }
+
+    private static void AddCopilotModel(List<string> args, string model)
+    {
+        if (model.Equals(FusionModel, StringComparison.OrdinalIgnoreCase) ||
+            model.StartsWith(FusionModel + ":", StringComparison.OrdinalIgnoreCase))
+        {
+            args.AddRange(["--model", FusionModel, "--fusion-tier", model.Contains(':') ? model[(model.IndexOf(':') + 1)..] : "standard"]);
+            return;
+        }
+
+        args.AddRange(["--model", model]);
+    }
+
+    private static void RejectFusion(string model)
+    {
+        if (model.StartsWith(FusionModel, StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("--model fusion (Copilot Fusion) is supported only with --agent copilot.");
+    }
+
     // agent: "copilot", "claude", or any command line (the short prompt is appended as the last argument).
     public static AgentCommand Build(string agent, string promptFile, string? mcpConfigFile, string? model,
         string? usageOutputFile = null)
@@ -36,7 +70,7 @@ public static class AgentRunner
 
                 if (model is not null)
                 {
-                    args.AddRange(["--model", model]);
+                    AddCopilotModel(args, model);
                 }
 
                 return Wrap("copilot", args);
@@ -50,6 +84,7 @@ public static class AgentRunner
 
                 if (model is not null)
                 {
+                    RejectFusion(model);
                     args.AddRange(["--model", model]);
                 }
 
@@ -79,7 +114,7 @@ public static class AgentRunner
             case "copilot":
                 args.AddRange([
                     "-p", shortPrompt,
-                    "--available-tools=view,glob,grep,create,edit",
+                    "--available-tools=view,glob,grep,create,edit,apply_patch,write",
                     "--allow-tool=read",
                     $"--allow-tool=write({writablePath}/**)",
                     "--deny-tool=shell",
@@ -89,7 +124,7 @@ public static class AgentRunner
                     "--disable-builtin-mcps",
                 ]);
                 if (model is not null)
-                    args.AddRange(["--model", model]);
+                    AddCopilotModel(args, model);
                 return Wrap("copilot", args);
             case "claude":
                 args.AddRange([
@@ -98,7 +133,10 @@ public static class AgentRunner
                     "--allowedTools", $"Read(./**),Glob(./**),Grep(./**),Write({writablePath}/**)",
                 ]);
                 if (model is not null)
+                {
+                    RejectFusion(model);
                     args.AddRange(["--model", model]);
+                }
                 return Wrap("claude", args);
             default:
                 throw new InvalidOperationException(

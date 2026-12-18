@@ -73,7 +73,7 @@ public static class ReviewBuilder
         sb.AppendLine(File.Exists(path) ? File.ReadAllText(path).Trim() : fallback).AppendLine();
     }
 
-    private static async Task<string> GitAsync(string repo, IEnumerable<string> args, CancellationToken ct)
+    internal static async Task<string> GitAsync(string repo, IEnumerable<string> args, CancellationToken ct)
     {
         var startInfo = new ProcessStartInfo("git")
         {

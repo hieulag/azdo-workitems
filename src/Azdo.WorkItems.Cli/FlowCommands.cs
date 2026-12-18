@@ -11,7 +11,7 @@ internal static class FlowCommands
         var paths = new WorkspacePaths(o.RepoDir, reference.Id);
         var isCopilot = o.Agent.Trim().Equals("copilot", StringComparison.OrdinalIgnoreCase);
         var explicitAuto = string.Equals(o.Model, "auto", StringComparison.OrdinalIgnoreCase);
-        var useAuto = command is "fix" or "verify" or "run" && isCopilot && (o.Model is null || explicitAuto);
+        var useAuto = command is "implement" or "verify" or "run" or "repair" && isCopilot && (o.Model is null || explicitAuto);
         var assess = !options.Flags.Contains("no-assess");
         if (options.Flags.Contains("assess") && (!useAuto || !assess))
             throw new ArgumentException("--assess requires automatic Copilot routing and cannot be combined with --no-assess.");
@@ -28,9 +28,15 @@ internal static class FlowCommands
             throw new ArgumentException("--run-id is only for 'post' or 'review'.");
         var noPlan = options.Flags.Contains("no-plan");
         var refresh = options.Flags.Contains("refresh");
-        if ((noPlan || refresh) && command is not ("fix" or "verify" or "run"))
-            throw new ArgumentException("--no-plan and --refresh are only for 'fix', 'verify' or 'run'.");
-        var planFile = command is "fix" or "verify" or "run" && !noPlan ? ImplementationPlan.ResolveApproved(paths) : null;
+        var skipVerify = options.Flags.Contains("skip-verify");
+        var noRepair = options.Flags.Contains("no-repair");
+        if (noRepair && command != "run")
+            throw new ArgumentException("--no-repair is only supported for 'run'.");
+        if (skipVerify && command != "run")
+            throw new ArgumentException("--skip-verify is only supported for 'run'.");
+        if ((noPlan || refresh) && command is not ("implement" or "verify" or "run"))
+            throw new ArgumentException("--no-plan and --refresh are only for 'implement', 'verify' or 'run'.");
+        var planFile = command is "implement" or "verify" or "run" && !noPlan ? ImplementationPlan.ResolveApproved(paths) : null;
         if (planFile is not null)
         {
             o = o with { PlanFile = planFile };
@@ -38,7 +44,7 @@ internal static class FlowCommands
         }
         var skipGet = planFile is not null && !refresh && File.Exists(paths.Markdown);
 
-        var usageDir = command is "fix" or "verify" or "run"
+        var usageDir = command is "implement" or "verify" or "run"
             && isCopilot
             && !options.Flags.Contains("no-usage")
                 ? Path.Combine(paths.UsageDir, $"{DateTimeOffset.UtcNow:yyyyMMddTHHmmssfffZ}-{Guid.NewGuid():N}-{command}")
@@ -63,8 +69,8 @@ internal static class FlowCommands
                 modelTiers = await CopilotModelDiscovery.ResolveAsync();
                 router = new ModelRouter(modelTiers.Economy, modelTiers.Standard);
                 Console.Error.WriteLine($"Copilot model tiers ({modelTiers.Basis}): economy={modelTiers.Economy}, standard={modelTiers.Standard}");
-                var assessFix = command != "verify" && router.Route("fix", routingMarkdown, o.StartCommand).CanAssess;
-                var assessVerify = command != "fix" && router.Route("verify", routingMarkdown, o.StartCommand).CanAssess;
+                var assessFix = command is not ("verify" or "repair") && router.Route("fix", routingMarkdown, o.StartCommand).CanAssess;
+                                var assessVerify = command is not ("implement" or "repair") && !(command == "run" && skipVerify) && router.Route("verify", routingMarkdown, o.StartCommand).CanAssess;
                 if (assess && modelTiers.Economy != modelTiers.Standard && (assessFix || assessVerify))
                 {
                     var assessment = router.AssessmentModel;
@@ -111,38 +117,49 @@ internal static class FlowCommands
         {
             var decision = await SelectModelAsync(name);
             if (isCopilot)
-                Console.Error.WriteLine($"Model for {name}: {decision.RequestedModel ?? "Copilot default"} ({decision.Reason})");
+                Console.Error.WriteLine($"Model for {(name == "fix" ? "implement" : name)}: {decision.RequestedModel ?? "Copilot default"} ({decision.Reason})");
             return await action(o with { Model = decision.RequestedModel, UsageOutputFile = Track(name, decision) });
         });
 
         Task<int> Fix() => AgentStep("fix", stepOptions => Workflow.FixAsync(reference.Id, stepOptions));
         WorkspacePaths? verification = null;
-        Task<int> Verify()
+        Task<int> Verify(string step = "verify")
         {
             if (string.IsNullOrWhiteSpace(o.AppUrl))
                 throw new ArgumentException("--app-url is required to verify in the browser.");
             verification = paths.CreateRun();
             Console.Error.WriteLine($"Verification run: {verification.RunId}");
             Console.Error.WriteLine($"Test report: {verification.TestReport}");
-            return AgentStep("verify", stepOptions => Workflow.VerifyAsync(
+            return AgentStep(step, stepOptions => Workflow.VerifyAsync(
                 reference.Id, stepOptions with { RunId = verification.RunId }));
         }
+
+        Task<int> Repair(WorkspacePaths run) => AgentStep("repair", stepOptions => Workflow.RepairAsync(
+            reference.Id, stepOptions with { RunId = run.RunId }));
 
         try
         {
             switch (command)
             {
-                case "fix":
+                case "implement":
                     await GetStepAsync(reference, o, skipGet);
                     return await Fix();
                 case "verify":
                     return await Verify();
+                case "repair":
+                    var failed = paths.ResolveRun(requestedRun, required: true);
+                    var repairCode = await Repair(failed);
+                    if (repairCode == 0)
+                        Console.Error.WriteLine($"Repair: {Workflow.ReadRepairOutcome(failed) ?? "no outcome reported"} ({failed.Repair}). Run 'azdo-wi verify' to test again.");
+                    return repairCode;
                 case "review":
                     var review = paths.ResolveRun(requestedRun, required: false);
                     await Workflow.ReviewAsync(reference.Id, o with { RunId = review.RunId });
                     Console.Error.WriteLine($"Review: {review.Review}");
                     return 0;
                 case "post":
+                    if (requestedRun is null && !preview)
+                        return await PostStepAsync(reference, o with { RunId = null }, cleanLocal);
                     var run = paths.ResolveRun(requestedRun, required: true);
                     if (preview)
                     {
@@ -152,7 +169,7 @@ internal static class FlowCommands
                     }
                     return await PostStepAsync(reference, o with { RunId = run.RunId }, cleanLocal);
                 default:
-                    return await RunAllAsync(reference, o, options.Flags.Contains("post"), skipGet, Fix, Verify, () => verification!);
+                    return await RunAllAsync(reference, o, options.Flags.Contains("post"), skipGet, skipVerify, noRepair, Fix, Verify, Repair, () => verification ??= paths.CreateRun());
             }
         }
         finally
@@ -162,12 +179,12 @@ internal static class FlowCommands
         }
     }
 
-    private static async Task<int> RunAllAsync(WorkItemReference reference, WorkflowOptions o, bool post, bool skipGet,
-        Func<Task<int>> fix, Func<Task<int>> verify, Func<WorkspacePaths> verification)
+    private static async Task<int> RunAllAsync(WorkItemReference reference,     WorkflowOptions o, bool post, bool skipGet, bool skipVerify, bool noRepair,
+            Func<Task<int>> fix, Func<string, Task<int>> verify, Func<WorkspacePaths, Task<int>> repair, Func<WorkspacePaths> verification)
     {
-        if (string.IsNullOrWhiteSpace(o.AppUrl))
+            if (!skipVerify && string.IsNullOrWhiteSpace(o.AppUrl))
         {
-            throw new ArgumentException("'run' needs --app-url (the URL of the app to test in the browser).");
+                throw new ArgumentException("'run' needs --app-url (the URL of the app to test in the browser), or --skip-verify for changes without UI.");
         }
 
         await GetStepAsync(reference, o, skipGet);
@@ -177,14 +194,44 @@ internal static class FlowCommands
         }
 
         // A failed test run must not lose the fix: continue to the review either way.
-        var verifyCode = await verify();
-        var paths = verification();
+            var verifyCode = 0;
+            WorkspacePaths paths;
+            if (skipVerify)
+            {
+                Console.Error.WriteLine("== verify == skipped (--skip-verify)");
+                paths = verification();
+            }
+            else
+            {
+                verifyCode = await verify("verify");
+                paths = verification();
+                // Repair only a FAIL; a BLOCKED run needs its cause found by a person, not another agent run.
+                if (verifyCode != 0 && !noRepair)
+                {
+                    var result = Workflow.ReadResult(paths);
+                    if (result == "FAIL")
+                    {
+                        Console.Error.WriteLine("== repair == (verification FAILED; use --no-repair to skip)");
+                        var failed = paths;
+                        if (await repair(failed) == 0 && Workflow.ReadRepairOutcome(failed) == "FIXED")
+                        {
+                            verifyCode = await verify("reverify");
+                            paths = verification();
+                        }
+                    }
+                    else
+                    {
+                        Console.Error.WriteLine($"Not repairing: verification result is {result ?? "missing"}, not FAIL.");
+                    }
+                }
+            }
+
         o = o with { RunId = paths.RunId };
         await Workflow.ReviewAsync(reference.Id, o);
         Console.Error.WriteLine($"Review: {paths.Review}");
         if (post)
         {
-            await PostStepAsync(reference, o);
+            await PostStepAsync(reference, o with { RunId = null });
         }
 
         return verifyCode;
@@ -224,19 +271,25 @@ internal static class FlowCommands
     private static async Task<int> PostStepAsync(WorkItemReference reference, WorkflowOptions o, bool cleanLocal = false)
     {
         Console.Error.WriteLine("== post ==");
-        var result = await Workflow.PostAsync(reference, o, cleanLocal);
-        Console.Error.WriteLine($"Work item #{reference.Id}: comment #{result.CommentId}, "
-            + $"{result.Attachments} attachment(s), run {result.RunId}, {result.FilesRemoved} local file(s) removed.");
+        var results = o.RunId is null
+            ? await Workflow.PostAllAsync(reference, o, cleanLocal)
+            : [await Workflow.PostAsync(reference, o, cleanLocal)];
+        foreach (var result in results)
+        {
+            Console.Error.WriteLine($"Work item #{reference.Id}: comment #{result.CommentId}, "
+                + $"{result.Attachments} attachment(s), run {result.RunId}, {result.FilesRemoved} local file(s) removed.");
+        }
         return 0;
     }
 
     private static async Task<int> Step(string name, Func<Task<int>> action)
     {
-        Console.Error.WriteLine($"== {name} ==");
+        var label = name == "fix" ? "implement" : name;
+        Console.Error.WriteLine($"== {label} ==");
         var code = await action();
         if (code != 0)
         {
-            Console.Error.WriteLine($"Step '{name}' exited with code {code}.");
+            Console.Error.WriteLine($"Step '{label}' exited with code {code}.");
         }
 
         return code;
@@ -254,7 +307,7 @@ internal static class FlowCommands
         return new WorkflowOptions(
             Path.GetFullPath(options.Get("repo") ?? Directory.GetCurrentDirectory()),
             AgentRunner.ResolveAgent(options.Get("agent")),
-            options.Get("model"),
+            options.ModelSpec,
             options.Get("lang") ?? "Vietnamese",
             options.Get("app-url"),
             options.Get("start"),

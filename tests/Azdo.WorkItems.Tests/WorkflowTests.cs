@@ -25,6 +25,46 @@ public class WorkflowTests : IDisposable
         Assert.Contains("at most one minimal equivalent", prompt);
         Assert.Contains("If neither baseline is confirmed, report BLOCKED", prompt);
         Assert.Contains("do not overwrite a possible concurrent change", prompt);
+        Assert.Contains("for up to 10 minutes in total", prompt);
+        Assert.Contains("First free the port", prompt);
+        Assert.Contains("Do not give up while the process is alive", prompt);
+        Assert.Contains("browser_network_requests", prompt);
+        Assert.Contains("browser_network_request", prompt);
+        Assert.Contains("wait no more than 30 seconds", prompt);
+        Assert.Contains("before waiting for the UI to settle", prompt);
+        Assert.Contains("Never wait indefinitely for a spinner or navigation", prompt);
+        Assert.Contains("timed out/no response", prompt);
+        Assert.Contains("Network/API responses", prompt);
+        Assert.Contains("relevant response-body fields", prompt);
+        Assert.Contains("Never include credentials, cookies, tokens", prompt);
+    }
+
+    [Fact]
+    public void RepairPrompt_ForbidsBrowserAndRequiresOutcomeLine()
+    {
+        var run = new WorkspacePaths(_repo, 42).CreateRun();
+        var prompt = PromptBuilder.Repair(run, "Vietnamese");
+
+        Assert.Contains(run.Relative(run.TestReport), prompt);
+        Assert.Contains("Repair: FIXED", prompt);
+        Assert.Contains("Repair: NO-CODE-CHANGE", prompt);
+        Assert.Contains("Do NOT open a browser", prompt);
+    }
+
+    [Theory]
+    [InlineData("Result: BLOCKED")]
+    [InlineData("Result: PASS")]
+    public async Task Repair_RefusesRunsThatDidNotFail(string result)
+    {
+        var paths = new WorkspacePaths(_repo, 42);
+        Directory.CreateDirectory(paths.Root);
+        File.WriteAllText(paths.Markdown, "# task");
+        var run = paths.CreateRun();
+        File.WriteAllText(run.TestReport, result + "\nSummary: x\n");
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            Workflow.RepairAsync(42, new WorkflowOptions(_repo, "copilot") { RunId = run.RunId }));
+        Assert.Contains("Result: FAIL", ex.Message);
     }
 
     [Fact]
@@ -38,6 +78,18 @@ public class WorkflowTests : IDisposable
         Assert.Contains("--additional-mcp-config|@mcp.json", args);
         Assert.Contains("--model|gpt-x", args);
         Assert.Contains(@"--usage-output-file|C:\repo with spaces\usage.json", args);
+    }
+
+    [Fact]
+    public void AgentBuild_Fusion_UsesFusionTierForCopilotOnly()
+    {
+        var model = AgentRunner.ApplyFusionTier("fusion", "high");
+        var args = string.Join('|', AgentRunner.Build("copilot", "p.md", null, model).Arguments);
+
+        Assert.Contains("--model|fusion|--fusion-tier|high", args);
+        Assert.Contains("--fusion-tier|standard", string.Join('|', AgentRunner.Build("copilot", "p.md", null, "fusion").Arguments));
+        Assert.Throws<ArgumentException>(() => AgentRunner.ApplyFusionTier("gpt-x", "high"));
+        Assert.Throws<ArgumentException>(() => AgentRunner.Build("claude", "p.md", null, "fusion"));
     }
 
     [Fact]

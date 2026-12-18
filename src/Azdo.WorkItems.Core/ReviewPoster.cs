@@ -184,6 +184,8 @@ public static class ReviewPoster
             .Take(6)
             .Select(f => MakeFile(paths, f.Path, "step", f.Number)).ToList();
         steps.Add(MakeFile(paths, report, "report", null));
+        if (File.Exists(SafePath(paths, "repair.md")))
+            steps.Add(MakeFile(paths, SafePath(paths, "repair.md"), "repair", null));
         if (steps.FirstOrDefault(f => f.Bytes > MaxAttachmentBytes) is { } tooLarge)
             throw new InvalidOperationException(OversizeMessage(tooLarge));
         var created = new PublicationState(orgUrl, paths.Id, paths.RunId!, result, Field("Summary"),
@@ -272,7 +274,12 @@ public static class ReviewPoster
         Line("Dữ liệu test:", state.TestData);
         foreach (var file in state.Files.Where(f => f.Kind != "step"))
         {
-            var link = Link(file, file.Kind == "video" ? "Video" : "Báo cáo kiểm thử");
+            var link = Link(file, file.Kind switch
+            {
+                "video" => "Video",
+                "repair" => "Báo cáo sửa lỗi (lý do lần kiểm thử này thất bại)",
+                _ => "Báo cáo kiểm thử",
+            });
             sb.AppendLine(html ? $"<p>{link}</p>" : link);
             if (file.OriginalBytes is long original)
                 Line("Ghi chú video:", $"đã nén từ {original / 1024 / 1024} MB để đính kèm được lên Azure DevOps.");

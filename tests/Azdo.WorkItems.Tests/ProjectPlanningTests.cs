@@ -61,7 +61,7 @@ public sealed class ProjectPlanningTests : IDisposable
         var command = AgentRunner.BuildRestricted("copilot", "prompt.md", output, null, _root);
         var args = string.Join(" ", command.Arguments);
 
-        Assert.Contains("--available-tools=view,glob,grep,create,edit", args);
+        Assert.Contains("--available-tools=view,glob,grep,create,edit,apply_patch,write", args);
         Assert.Contains("--allow-tool=write(", args);
         Assert.Contains("docs/project-structure/**", args);
         Assert.DoesNotContain("--allow-all-tools", args);

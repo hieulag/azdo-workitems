@@ -66,7 +66,15 @@ public static class CopilotUsage
 
     public static UsageRun ReadRun(string directory, string flow)
     {
-        string[] stages = flow == "run" ? ["fix", "verify"] : [flow];
+        string[] stages = flow is "run" or "implement" ? flow == "run" ? ["fix", "verify"] : ["fix"] : [flow];
+        if (flow == "run" && !File.Exists(Path.Combine(directory, "verify.json")) && !File.Exists(Path.Combine(directory, "verify.model.json")))
+            stages = ["fix"];
+        if (flow == "run")
+        {
+            foreach (var extra in new[] { "repair", "reverify" })
+                if (File.Exists(Path.Combine(directory, $"{extra}.json")) || File.Exists(Path.Combine(directory, $"{extra}.model.json")))
+                    stages = [.. stages, extra];
+        }
         if (File.Exists(Path.Combine(directory, "assess.model.json")) || File.Exists(Path.Combine(directory, "assess.json")))
             stages = ["assess", .. stages];
         return new(Path.GetFileName(directory), flow, stages.Select(stage =>

@@ -71,8 +71,60 @@ public static class Workflow
         return 1;
     }
 
+    // Returns PASS, FAIL or BLOCKED from the first line of the run's test report, or null when it is missing or invalid.
+    public static string? ReadResult(WorkspacePaths run)
+    {
+        var line = File.Exists(run.TestReport) ? File.ReadLines(run.TestReport).FirstOrDefault()?.Trim() : null;
+        return line is "Result: PASS" or "Result: FAIL" or "Result: BLOCKED" ? line[8..] : null;
+    }
+
+    // Returns FIXED or NO-CODE-CHANGE from the first line of repair.md, or null when the agent did not report one.
+    public static string? ReadRepairOutcome(WorkspacePaths run)
+    {
+        var line = File.Exists(run.Repair) ? File.ReadLines(run.Repair).FirstOrDefault()?.Trim() : null;
+        return line is "Repair: FIXED" or "Repair: NO-CODE-CHANGE" ? line[8..] : null;
+    }
+
+    // Only a FAIL is repaired: a BLOCKED run has an environment or access cause that a new agent run would not remove.
+    public static async Task<int> RepairAsync(int id, WorkflowOptions o, CancellationToken ct = default)
+    {
+        var paths = new WorkspacePaths(o.RepoDir, id);
+        EnsureExported(paths);
+        var run = paths.ResolveRun(o.RunId, required: true);
+        var result = ReadResult(run);
+        if (result != "FAIL")
+        {
+            throw new InvalidOperationException(
+                $"Repair needs a run with 'Result: FAIL' (run {run.RunId} has: {result ?? "no valid report"}). "
+                + "Find and fix the cause of a BLOCKED run first, then run 'verify' again.");
+        }
+
+        if (File.Exists(run.Repair))
+            File.Delete(run.Repair);
+        var promptFile = WritePrompt(run, "repair.md", PromptBuilder.Repair(run, o.Language, o.PlanFile));
+        var command = AgentRunner.Build(AgentRunner.ResolveAgent(o.Agent), promptFile, null, o.Model, o.UsageOutputFile);
+        return await AgentRunner.RunAsync(command, o.RepoDir, ct);
+    }
+
     public static Task<string> ReviewAsync(int id, WorkflowOptions o, CancellationToken ct = default) =>
         ReviewBuilder.BuildAsync(new WorkspacePaths(o.RepoDir, id).ResolveRun(o.RunId, required: false), ct);
+
+    // Publishes every run that has a test report (oldest first), one comment per run, so a FAIL and its repair stay visible.
+    public static async Task<IReadOnlyList<ReviewPublication>> PostAllAsync(
+        WorkItemReference reference, WorkflowOptions o, bool cleanLocal = false, CancellationToken ct = default)
+    {
+        var root = new WorkspacePaths(o.RepoDir, reference.Id);
+        var runIds = Directory.Exists(root.Runs)
+            ? Directory.EnumerateDirectories(root.Runs).Select(Path.GetFileName).OfType<string>()
+                .Where(id => File.Exists(root.WithRun(id).TestReport)).Order(StringComparer.Ordinal).ToArray()
+            : [];
+        if (runIds.Length == 0)
+            throw new InvalidOperationException("No verification run with a test report. Run 'azdo-wi verify' first.");
+        var results = new List<ReviewPublication>();
+        foreach (var id in runIds)
+            results.Add(await PostAsync(reference, o with { RunId = id }, cleanLocal, ct));
+        return results;
+    }
 
     public static async Task<ReviewPublication> PostAsync(
         WorkItemReference reference, WorkflowOptions o, bool cleanLocal = false, CancellationToken ct = default)

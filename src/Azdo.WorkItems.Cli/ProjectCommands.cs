@@ -6,7 +6,7 @@ internal static class ProjectCommands
     {
         var repo = Path.GetFullPath(options.Get("repo") ?? Directory.GetCurrentDirectory());
         var agent = AgentRunner.ResolveAgent(options.Get("agent"));
-        var model = options.Get("model") is "default" ? null : options.Get("model");
+        var model = options.ModelSpec is "default" ? null : options.ModelSpec;
         var language = options.Get("lang") ?? "Vietnamese";
         var force = options.Flags.Contains("force");
 
@@ -18,6 +18,15 @@ internal static class ProjectCommands
                 repo, options.Get("out"), agent, model, force));
             PrintExit("structure", exitCode);
             return exitCode;
+        }
+
+        if (command == "walkthrough")
+        {
+            var source = options.Positional.Count == 1 ? WorkItemReference.Parse(options.Positional[0]) : null;
+            var walkExit = await ChangeWalkthroughWorkflow.RunAsync(source, new WalkthroughOptions(
+                repo, agent, model, language, options.Get("structure-dir"), options.Get("base") ?? "HEAD"));
+            PrintExit("walkthrough", walkExit);
+            return walkExit;
         }
 
         var reference = WorkItemReference.Parse(options.Positional[0]);
