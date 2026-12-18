@@ -43,6 +43,15 @@ public static class ProjectStructurePrompt
             - {relativeOutput}/config-deployment.md: SDKs, configuration keys (never values), launch/build/deploy and infrastructure paths.
             - {relativeOutput}/tests.md: test projects, framework, commands found in manifests, coverage by module, fixtures and gaps.
             - {relativeOutput}/dependencies.md: direct packages and internal project references, grouped by project.
+            - {relativeOutput}/terms.json: the team's vocabulary. JSON object with one key "terms" whose keys are the phrases people write in tickets and whose values are one symbol such as "Class.method" or an array of symbols.
+              Declare only phrases that do NOT appear in the code (domain jargon, Vietnamese or non-English phrases, nicknames), preferring
+              multi-word phrases and entry-point symbols (controller action, handler, job). Never use generic names like create/save/handle.
+              Every symbol must be one you verified exists in the source.
+            - {relativeOutput}/flows/<id>.json: one file per real business behaviour (not a layer). JSON object with keys "id" (same as the file name), "title", "description",
+              "phrases": [...], "related": [other flow ids], "steps" (array of objects with "role": entry|guard|logic|storage|event|job|ui|config|test, "symbol",
+              "file": "repo/relative/path", "via": "how control crosses a non-static boundary such as an event, queue or DI", "note": a warning for whoever extends it).
+              Each step needs a symbol or a file. Record the handoffs static reading cannot see (events, queues, jobs, UI, config, tests). Never list shared
+              utilities (loggers, base repositories) as steps. Create flows only for behaviours you traced in the source.
             - {relativeOutput}/file-inventory.md and inventory.json: preserve the generated inventory; do not remove or rewrite it.
             - {relativeOutput}/templates/: preserve the reusable module.md, endpoint.md, screen.md and entity.md templates; link to them from README.
 

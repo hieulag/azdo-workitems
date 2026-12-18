@@ -47,6 +47,9 @@ public static class SuggestFixWorkflow
             Console.Error.WriteLine(
                 $"Warning: no project structure docs in '{structureDir}'. Run 'azdo-wi structure' first for a better analysis.");
 
+        if (await DomainContext.WriteAsync(repo, options.StructureDir, exported.MarkdownPath,
+                Path.Combine(outputDir, "domain-context.md"), ct) is { } domainContext)
+            structureDocs = [.. structureDocs, domainContext];
         await File.WriteAllTextAsync(attachmentsPath,
             WorkItemDecompositionWorkflow.RenderAttachmentIndex(workDir, repo, exported.Markdown, reference.Id), ct);
         await File.WriteAllTextAsync(promptPath,

@@ -127,6 +127,21 @@ file and never edits your source. Use `--structure-dir`, `--repo`, `--lang`, `--
 selection) to Copilot CLI; per GitHub's docs paid plans get 30% off model costs until 2026-12-31.
 Copilot agent only; it is the default and `--model <id>` overrides it.
 
+### Domain terms and business flows (lean, accurate agent context)
+
+`azdo-wi structure` also asks the agent to write `docs/project-structure/terms.json` (phrases people write in
+tickets -> code symbols) and `docs/project-structure/flows/<id>.json` (one file per business behaviour: entry,
+logic, events, UI, config, tests). Review and commit them. Idea adapted from
+[rem-graph](https://github.com/HungNguyenThac/rem-graph) Terms and Business Flows.
+
+- `implement`, `suggest-fix`, `suggest-implement`/`suggest-revise` and `decompose` match the work item text against the
+  terms/flows (case- and diacritic-insensitive, whole words) and give the agent a small `domain-context.md`
+  with the matching symbols and flow steps, instead of making it search the whole repository.
+- `azdo-wi terms list|check` and `azdo-wi flows list|show <id>|check` verify every symbol/file still exists
+  (`missing` exits non-zero; `moved`/`ambiguous` are warnings). Use them in CI to catch drift.
+- `azdo-wi flows touched [--base <ref>]` lists the flows whose files your diff changed; `review` includes the same
+  "Business flows touched" section.
+
 ### Explain all code changes for review: walkthrough
 
 ```powershell

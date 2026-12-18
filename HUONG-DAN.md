@@ -191,6 +191,18 @@ azdo-wi implement 1234 --model gpt-5                       # muốn model cụ t
 
 Copilot Fusion là **mặc định** cho `--agent copilot`; truyền `--model <id>` để ghi đè. Tool truyền thẳng `--model fusion --fusion-tier <tier>` cho Copilot CLI, nên cần bản CLI có hỗ trợ Fusion. Khi đã đặt model (kể cả Fusion), tool bỏ qua cơ chế tự route economy/standard; muốn dùng lại thì thêm `--model auto`. Theo tài liệu GitHub, Fusion tự chọn model và cách chạy cho từng prompt (một model, cascade hoặc critique), và đến hết 31/12/2026 gói Copilot trả phí được giảm 30% chi phí model.
 
+### Thuật ngữ nghiệp vụ (terms) và luồng nghiệp vụ (flows)
+
+`azdo-wi structure` còn yêu cầu agent tạo `docs/project-structure/terms.json` (cụm từ trong ticket -> symbol trong code) và
+`docs/project-structure/flows/<id>.json` (mỗi file một hành vi nghiệp vụ: entry, logic, event, UI, config, test). Hãy review rồi commit.
+Ý tưởng tham khảo từ [rem-graph](https://github.com/HungNguyenThac/rem-graph).
+
+- `implement`, `suggest-fix`, `suggest-implement`/`suggest-revise`, `decompose` tự so khớp nội dung work item với terms/flows
+  (không phân biệt hoa thường/dấu, khớp nguyên từ) và đưa cho agent file `domain-context.md` ngắn gọn thay vì để agent tự tìm cả repo.
+- `azdo-wi terms list|check` và `azdo-wi flows list|show <id>|check` kiểm tra symbol/file còn tồn tại
+  (`missing` trả exit code khác 0; `moved`/`ambiguous` chỉ cảnh báo). Có thể chạy trong CI để phát hiện lệch.
+- `azdo-wi flows touched [--base <ref>]` liệt kê các flow bị diff của bạn chạm tới; `review` cũng có mục "Business flows touched".
+
 ### Giải thích toàn bộ thay đổi để review: walkthrough
 
 ```powershell

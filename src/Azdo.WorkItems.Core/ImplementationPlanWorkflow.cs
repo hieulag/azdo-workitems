@@ -30,6 +30,9 @@ public static class ImplementationPlanWorkflow
             WorkItemDecompositionWorkflow.RenderAttachmentIndex(paths.WorkDir, paths.RepoDir, markdown, reference.Id), ct);
         var structureDocs = ImplementationPlan.StructureDocs(paths.RepoDir, options.StructureDir);
         WarnWithoutStructure(structureDocs);
+        if (await DomainContext.WriteAsync(paths.RepoDir, options.StructureDir, paths.Markdown,
+                Path.Combine(paths.Directory, "domain-context.md"), ct) is { } domainContext)
+            structureDocs = [.. structureDocs, domainContext];
         var prior = File.Exists(paths.PriorSuggestion) ? Relative(paths, paths.PriorSuggestion) : null;
         await File.WriteAllTextAsync(paths.Prompt, ImplementationPlanPrompt.Create(
             reference.Id, Relative(paths, paths.Markdown), Relative(paths, paths.Attachments), structureDocs, prior,
@@ -68,6 +71,9 @@ public static class ImplementationPlanWorkflow
         await ExportAsync(reference, options, paths, options.Refresh, ct);
         var structureDocs = ImplementationPlan.StructureDocs(paths.RepoDir, options.StructureDir);
         WarnWithoutStructure(structureDocs);
+        if (await DomainContext.WriteAsync(paths.RepoDir, options.StructureDir, paths.Markdown,
+                Path.Combine(paths.Directory, "domain-context.md"), ct) is { } domainContext)
+            structureDocs = [.. structureDocs, domainContext];
         await File.WriteAllTextAsync(paths.Prompt, ImplementationPlanPrompt.Revise(
             reference.Id, Relative(paths, paths.Markdown), structureDocs, Relative(paths, paths.Plan),
             Relative(paths, paths.Notes), File.Exists(paths.Notes), options.Language), ct);

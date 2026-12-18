@@ -41,6 +41,9 @@ public static class WorkItemDecompositionWorkflow
             throw new InvalidOperationException(
                 $"Project structure docs are incomplete in '{structureDir}'. Run 'azdo-wi structure' first.");
 
+        if (await DomainContext.WriteAsync(paths.RepoDir, options.StructureDir, exported.MarkdownPath,
+                Path.Combine(paths.Directory, "domain-context.md"), ct) is { } domainContext)
+            structureDocs = [.. structureDocs, domainContext];
         await File.WriteAllTextAsync(paths.Attachments,
             RenderAttachmentIndex(Path.Combine(paths.RepoDir, ".workitems", reference.Id.ToString()),
                 paths.RepoDir, exported.Markdown, reference.Id),

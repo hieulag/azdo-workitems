@@ -48,6 +48,8 @@ public static class ReviewBuilder
             sb.AppendLine("```");
         }
 
+        await AppendTouchedFlowsAsync(sb, p, ct);
+
         sb.AppendLine().AppendLine("## Diff").AppendLine().AppendLine("```diff");
         sb.AppendLine(diff.Length > MaxDiffChars ? diff[..MaxDiffChars] + "\n... (truncated)" : diff.TrimEnd());
         sb.AppendLine("```");
@@ -55,6 +57,29 @@ public static class ReviewBuilder
         Directory.CreateDirectory(p.RunDir);
         await File.WriteAllTextAsync(p.Review, sb.ToString(), ct);
         return sb.ToString();
+    }
+
+    // Lists the declared business flows whose steps live in changed files, so a reviewer sees the affected behaviours.
+    private static async Task AppendTouchedFlowsAsync(StringBuilder sb, WorkspacePaths p, CancellationToken ct)
+    {
+        try
+        {
+            var flows = BusinessFlows.Load(p.RepoDir, null).Flows;
+            if (flows.Count == 0)
+                return;
+            var changed = await BusinessFlows.ChangedFilesAsync(p.RepoDir, "HEAD", ct);
+            var source = await SourceSnapshot.LoadAsync(p.RepoDir, ct);
+            var touched = BusinessFlows.Touched(flows, source, changed);
+            if (touched.Count == 0)
+                return;
+            sb.AppendLine().AppendLine("## Business flows touched").AppendLine();
+            foreach (var flow in touched)
+                sb.AppendLine($"- **{flow.Title}** (`{flow.Id}`): {flow.Description}");
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or System.ComponentModel.Win32Exception)
+        {
+            sb.AppendLine().AppendLine($"_Business flows could not be evaluated: {ex.Message}_");
+        }
     }
 
     public static IReadOnlyList<string> ListEvidence(WorkspacePaths p) =>

@@ -30,7 +30,9 @@ public static class Workflow
     {
         var paths = new WorkspacePaths(o.RepoDir, id);
         EnsureExported(paths);
-        var promptFile = WritePrompt(paths, "fix.md", PromptBuilder.Fix(paths, o.Language, o.PlanFile));
+        var domainContext = await DomainContext.WriteAsync(
+            o.RepoDir, null, paths.Markdown, Path.Combine(paths.Dir, "domain-context.md"), ct);
+        var promptFile = WritePrompt(paths, "fix.md", PromptBuilder.Fix(paths, o.Language, o.PlanFile, domainContext));
         var command = AgentRunner.Build(AgentRunner.ResolveAgent(o.Agent), promptFile, null, o.Model, o.UsageOutputFile);
         return await AgentRunner.RunAsync(command, o.RepoDir, ct);
     }

@@ -41,6 +41,13 @@ const string Usage = """
                                                  .workitems/<id|local>/walkthrough/walkthrough.md so you can review AI work quickly (changes no code)
       (set the plan's first line to 'Status: Approved'; fix/verify/run then follow it, skip 'get', and accept --no-plan / --refresh)
 
+    Domain knowledge (docs/project-structure/terms.json and flows/<id>.json; written by 'structure', reviewed by you):
+      azdo-wi terms list|check [--repo <dir>] [--structure-dir <dir>]
+                                                 phrases people write in tickets -> code symbols; 'check' fails when a symbol no longer exists
+      azdo-wi flows list|show <id>|check|touched [--base <git-ref>] [--repo <dir>]
+                                                 business flows (entry, logic, events, UI, tests); 'check' detects drift, 'touched' lists flows hit by your diff
+      (implement/suggest-*/decompose automatically give the agent the terms and flows matching the work item; 'review' lists touched flows)
+
     Discover -> Spec -> Build (for ideas without a requirement yet; run in the app repo):
       azdo-wi explore --app-url <url> [--scope <module>]
                                                  map screens, click flows, UI conventions and code into .system-map/
@@ -96,10 +103,10 @@ try
         throw new ArgumentException("--parent is only supported for 'decompose --create'.");
     if (command != "decompose" && new[] { "ba", "dev", "qc", "field", "assign" }.Any(key => options.Get(key) is not null))
         throw new ArgumentException("--ba, --dev, --qc, --assign and --field are only supported for 'decompose --create'.");
-    if (options.Get("structure-dir") is not null && command is not ("decompose" or "suggest-fix" or "suggest-implement" or "suggest-revise" or "walkthrough"))
-        throw new ArgumentException("--structure-dir is only supported for 'decompose', 'suggest-fix', 'suggest-implement', 'suggest-revise' and 'walkthrough'.");
-    if (options.Get("base") is not null && command != "walkthrough")
-        throw new ArgumentException("--base is only supported for 'walkthrough'.");
+    if (options.Get("structure-dir") is not null && command is not ("decompose" or "suggest-fix" or "suggest-implement" or "suggest-revise" or "walkthrough" or "terms" or "flows"))
+        throw new ArgumentException("--structure-dir is only supported for 'decompose', 'suggest-fix', 'suggest-implement', 'suggest-revise', 'walkthrough', 'terms' and 'flows'.");
+    if (options.Get("base") is not null && command is not ("walkthrough" or "flows"))
+        throw new ArgumentException("--base is only supported for 'walkthrough' and 'flows touched'.");
     if (options.Get("note") is not null && command != "suggest-revise")
         throw new ArgumentException("--note is only supported for 'suggest-revise'.");
     if (options.Flags.Contains("assess") && command is not ("implement" or "verify" or "run"))
@@ -119,6 +126,9 @@ try
         case "structure" when options.Positional.Count == 0:
         case "decompose" or "suggest-fix" or "suggest-implement" or "suggest-revise" when options.Positional.Count == 1:
             return await ProjectCommands.RunAsync(command, options);
+        case "terms" when options.Positional.Count == 1:
+        case "flows" when options.Positional.Count is 1 or 2:
+            return await DomainCommands.RunAsync(command, options);
         case "usage" when options.Positional.Count == 1:
             return UsageCommands.Show(options);
         case "login" when options.Positional.Count == 0:

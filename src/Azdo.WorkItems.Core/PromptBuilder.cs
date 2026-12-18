@@ -2,11 +2,11 @@ namespace Azdo.WorkItems;
 
 public static class PromptBuilder
 {
-    public static string Fix(WorkspacePaths p, string language, string? planFile = null) => $"""
+    public static string Fix(WorkspacePaths p, string language, string? planFile = null, string? domainContextFile = null) => $"""
         You are fixing Azure DevOps work item #{p.Id} in the repository at: {p.RepoDir}
 
         1. Read the work item: {p.Relative(p.Markdown)} (images and attachments are in {p.Relative(p.Dir)}).
-        {PlanStep(p, planFile)}2. Investigate the codebase, find the root cause and implement the smallest correct change. Follow the existing conventions.
+        {PlanStep(p, planFile)}{DomainStep(domainContextFile)}2. Investigate the codebase, find the root cause and implement the smallest correct change. Follow the existing conventions.
         3. Build the project and run the tests that are relevant to your change.
         4. Do NOT commit, push or create branches. Do not edit anything under .workitems except the summary below.
         5. When finished, write {p.Relative(p.Summary)} in {language} with these sections:
@@ -25,6 +25,14 @@ public static class PromptBuilder
         4. For (b): change no code.
         5. Do NOT commit, push or create branches. Do NOT open a browser, start the app or touch shared data. Do not edit anything under .workitems except the two files below.
         6. Append a "Repair" section to {p.Relative(p.Summary)} (what changed and why, in {language}), then write {p.Relative(p.Repair)} in {language}. Its first line must be exactly `Repair: FIXED` or `Repair: NO-CODE-CHANGE`. Then give the failure cause, the change per file, why it should now pass, and what to retest.
+        """;
+
+    private static string DomainStep(string? domainContextFile) => domainContextFile is null
+        ? ""
+        : $"""
+          1c. Read {domainContextFile}: the team's declared terms and business flows for this work item. Start from the listed symbols
+              and flow steps, and keep the whole flow consistent. Entries marked NOT FOUND or moved may be stale; verify them in the code.
+        
         """;
 
     private static string PlanStep(WorkspacePaths p, string? planFile) => planFile is null
