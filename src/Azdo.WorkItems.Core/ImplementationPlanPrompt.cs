@@ -36,16 +36,22 @@ public static class ImplementationPlanPrompt
             Then these sections:
             1. **Goal and scope** - what will change, and explicitly what will NOT change.
             2. **Understanding and assumptions** - expected vs actual behavior; each assumption listed.
-            3. **Implementation steps** - ordered, numbered. For each: file(s)/function(s), the change, and why. Smallest change that follows existing conventions.
-            4. **UI/behavior changes** - screens, states, messages (skip if none).
-            5. **Data, API and migration impact** - or "None".
-            6. **Test plan** - (a) automated tests to add/update; (b) browser verification scenarios with exact steps, test data needed and the expected result.
+            3. **Files to change** - the contract for the implementation step. A bullet list, one per line, exactly in the form
+               Form: `- ` + backticked path + ` - what changes (new/edit/delete)`, including test files. Repository-relative paths only; list a
+               directory with a trailing `/` only for many new files. Keep it complete: the implementer reads only these files first and
+               edits outside this list are reported as scope deviations.
+            4. **Implementation steps** - ordered, numbered. For each: file(s)/function(s), the change, and why. Smallest change that follows existing conventions.
+            5. **Acceptance checklist** - one line per acceptance criterion or expected behavior, each testable; the implementer ticks them off.
+            6. **UI/behavior changes** - screens, states, messages (skip if none).
+            7. **Data, API and migration impact** - or "None".
+            8. **Test plan** - (a) automated tests to add/update (for a bug, a test that reproduces it before the fix); (b) browser verification scenarios with exact steps, test data needed and the expected result.
                These scenarios are what `azdo-wi verify` will execute, so make them concrete.
-            7. **Risks and rollback**.
-            8. **Open questions** - only decisions that genuinely block or change the work. For each use this exact shape so the human can answer inline:
+            9. **Risks and rollback**.
+            10. **Open questions** - only decisions that genuinely block or change the work. For each use this exact shape so the human can answer inline:
                `### Q1. <question>` then `- Why it matters: ...` `- Recommendation: ...` `- Answer:` (leave empty).
-            9. **Decisions** - leave the heading with "None yet".
-            10. **Sources read** - work item parts, every attachment, every doc and source file used, and any unreadable context.
+            11. **Decisions** - leave the heading with "None yet".
+            12. **Sources read** - work item parts, every attachment, every doc and source file used, and any unreadable context.
+            Be concise: no restating the work item, no generic advice; every line must help the implementer or the reviewer.
             """;
     }
 
@@ -78,7 +84,7 @@ public static class ImplementationPlanPrompt
               `- Q<n>: <question> -> <decision>` and remove it from Open questions.
             - Keep unanswered questions. Add a new question only when something truly blocks or changes the work; same inline shape
               (`### Q<n>`, Why it matters, Recommendation, Answer:).
-            - Remove obsolete steps; keep the plan internally consistent (steps, test scenarios, risks agree with the decisions).
+            - Remove obsolete steps; keep the plan internally consistent (steps, Files to change, acceptance checklist, test scenarios and risks agree with the decisions).
             - Preserve the human's wording where it is clear. Do not silently drop scope.
             - The FIRST LINE must be exactly `Status: Draft` (never Approved; the human approves it).
             - Append or update a final **Changelog** section with a dated entry listing what changed in this revision and why.

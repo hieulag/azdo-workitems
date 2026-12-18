@@ -145,6 +145,14 @@ logic, events, UI, config, tests). Review and commit them. Idea adapted from
   the docs most relevant to the work item (fewer tokens); pass `--all-docs` to list everything. `decompose` always lists all.
 - `azdo-wi structure --check` reports repository paths quoted in the structure docs that no longer exist (exit 1).
 
+### Plan as a contract (fewer tokens, less drift)
+
+`suggest-implement` plans now include a machine-readable **Files to change** list and an **Acceptance checklist**.
+When you `implement`/`run` with the approved plan, the agent opens those files first instead of exploring the repo,
+runs builds/tests with quiet output, reproduces a bug with a test before fixing it, and ticks each acceptance criterion
+in `summary.md`. Afterwards the tool warns about changed files that are not in the plan, and `review` lists them under
+"Files outside the approved plan". Plans written before this change (no list) are not scope-checked.
+
 ### Explain all code changes for review: walkthrough
 
 ```powershell

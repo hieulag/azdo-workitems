@@ -127,6 +127,21 @@ public sealed class DomainKnowledgeTests : IDisposable
         Assert.Equal(["src/Gone.cs"], stale.Select(s => s.Path));
     }
 
+    [Fact]
+    public void PlanScope_ReportsChangedFilesMissingFromFilesToChange()
+    {
+        var plan = Path.Combine(_root, "plan.md");
+        File.WriteAllText(plan,
+            "Status: Approved\n## 3. Files to change\n- `src/EnrollmentService.cs` - edit\n- `tests/` - new tests\n## 4. Steps\n- touch `src/Other.cs`\n");
+
+        var planned = PlanScope.PlannedFiles(plan);
+        var outside = PlanScope.OutsidePlan(["src/EnrollmentService.cs", "tests/A.cs", "src/Other.cs", ".github/ci.yml"], planned);
+
+        Assert.Equal(["src/EnrollmentService.cs", "tests/"], planned);
+        Assert.Equal(["src/Other.cs", ".github/ci.yml"], outside);
+        Assert.Empty(PlanScope.OutsidePlan(["x.cs"], []));
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_root))

@@ -49,6 +49,7 @@ public static class ReviewBuilder
         }
 
         await AppendTouchedFlowsAsync(sb, p, ct);
+        await AppendOutsidePlanAsync(sb, p, ct);
 
         sb.AppendLine().AppendLine("## Diff").AppendLine().AppendLine("```diff");
         sb.AppendLine(diff.Length > MaxDiffChars ? diff[..MaxDiffChars] + "\n... (truncated)" : diff.TrimEnd());
@@ -57,6 +58,28 @@ public static class ReviewBuilder
         Directory.CreateDirectory(p.RunDir);
         await File.WriteAllTextAsync(p.Review, sb.ToString(), ct);
         return sb.ToString();
+    }
+
+    // Flags changes outside the approved plan's "Files to change" so the reviewer checks them as deviations.
+    private static async Task AppendOutsidePlanAsync(StringBuilder sb, WorkspacePaths p, CancellationToken ct)
+    {
+        try
+        {
+            var plan = new ImplementationPlanPaths(p.RepoDir, p.Id).Plan;
+            if (!string.Equals(ImplementationPlan.ReadStatus(plan), ImplementationPlan.Approved, StringComparison.OrdinalIgnoreCase))
+                return;
+            var planned = PlanScope.PlannedFiles(plan);
+            var outside = PlanScope.OutsidePlan(await PlanScope.ChangedFilesAsync(p.RepoDir, ct), planned);
+            if (outside.Count == 0)
+                return;
+            sb.AppendLine().AppendLine("## Files outside the approved plan").AppendLine();
+            foreach (var file in outside)
+                sb.AppendLine($"- `{file}`");
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or System.ComponentModel.Win32Exception)
+        {
+            sb.AppendLine().AppendLine($"_Plan scope could not be evaluated: {ex.Message}_");
+        }
     }
 
     // Lists the declared business flows whose steps live in changed files, so a reviewer sees the affected behaviours.

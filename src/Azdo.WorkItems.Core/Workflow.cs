@@ -34,7 +34,27 @@ public static class Workflow
             o.RepoDir, null, paths.Markdown, Path.Combine(paths.Dir, "domain-context.md"), ct);
         var promptFile = WritePrompt(paths, "fix.md", PromptBuilder.Fix(paths, o.Language, o.PlanFile, domainContext));
         var command = AgentRunner.Build(AgentRunner.ResolveAgent(o.Agent), promptFile, null, o.Model, o.UsageOutputFile);
-        return await AgentRunner.RunAsync(command, o.RepoDir, ct);
+        var exitCode = await AgentRunner.RunAsync(command, o.RepoDir, ct);
+        if (exitCode == 0 && o.PlanFile is not null)
+            await WarnOutsidePlanAsync(o.RepoDir, o.PlanFile, ct);
+        return exitCode;
+    }
+
+    private static async Task WarnOutsidePlanAsync(string repo, string planFile, CancellationToken ct)
+    {
+        try
+        {
+            var planned = PlanScope.PlannedFiles(planFile);
+            if (planned.Count == 0)
+                return;
+            var outside = PlanScope.OutsidePlan(await PlanScope.ChangedFilesAsync(repo, ct), planned);
+            if (outside.Count > 0)
+                Console.Error.WriteLine($"Warning: {outside.Count} changed file(s) are not in the plan's \"Files to change\": {string.Join(", ", outside)}");
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or System.ComponentModel.Win32Exception)
+        {
+            Console.Error.WriteLine($"Warning: scope check skipped: {ex.Message}");
+        }
     }
 
     public static async Task<int> VerifyAsync(int id, WorkflowOptions o, CancellationToken ct = default)

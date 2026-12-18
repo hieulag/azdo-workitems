@@ -6,20 +6,23 @@ public static class PromptBuilder
         You are fixing Azure DevOps work item #{p.Id} in the repository at: {p.RepoDir}
 
         1. Read the work item: {p.Relative(p.Markdown)} (images and attachments are in {p.Relative(p.Dir)}).
-        {PlanStep(p, planFile)}{DomainStep(domainContextFile)}2. Investigate the codebase, find the root cause and implement the smallest correct change. Follow the existing conventions.
-        3. Build the project and run the tests that are relevant to your change.
+        {PlanStep(p, planFile)}{DomainStep(domainContextFile)}2. {(planFile is null
+            ? "Investigate the codebase, find the root cause and implement the smallest correct change. Follow the existing conventions."
+            : "Open the plan's \"Files to change\" first and implement the steps. Read other files only when a step depends on them; do not re-read the structure docs or explore the repository broadly. Follow the existing conventions.")} For a bug, add or identify a test that reproduces it before fixing, when the project has tests.
+        3. Build the project and run only the tests relevant to your change, with quiet output (for example `dotnet build --nologo -v q`). If something fails, read just the failing lines, not whole logs.
         4. Do NOT commit, push or create branches. Do not edit anything under .workitems except the summary below.
-        5. When finished, write {p.Relative(p.Summary)} in {language} with these sections:
+        5. When finished, write {p.Relative(p.Summary)} in {language} with these sections (concise, no restating the work item):
            - Root cause
            - What changed (per file, and why)
+           - Acceptance check (each criterion{(planFile is null ? "" : " of the plan's checklist")} marked done / not done / not verifiable, with evidence)
            - How to test manually (exact steps, URLs, expected result)
-           - Risks and notes{(planFile is null ? "" : Environment.NewLine + "   - Deviations from the approved plan (or \"None\"), with the reason for each")}
+           - Risks and notes{(planFile is null ? "" : Environment.NewLine + "   - Deviations from the approved plan (or \"None\"), with the reason for each, including any file changed that is not in \"Files to change\"")}
         """;
 
     public static string Repair(WorkspacePaths p, string language, string? planFile = null) => $"""
         You are repairing the fix for Azure DevOps work item #{p.Id} in the repository at: {p.RepoDir}. Browser verification of that fix FAILED.
 
-        1. Read the failed test report {p.Relative(p.TestReport)} (and the screenshots under {p.Relative(p.Evidence)} when useful), the work item {p.Relative(p.Markdown)} and the earlier summary {p.Relative(p.Summary)}.{(planFile is null ? "" : $" The approved implementation plan {p.Relative(planFile)} stays binding; record any deviation.")} Inspect the current change with `git diff`.
+        1. Read the failed test report {p.Relative(p.TestReport)} (and the screenshots under {p.Relative(p.Evidence)} when useful), the work item {p.Relative(p.Markdown)} and the earlier summary {p.Relative(p.Summary)}.{(planFile is null ? "" : $" The approved implementation plan {p.Relative(planFile)} stays binding; record any deviation.")} Inspect the current change with `git diff`. Read the report's Result/failing steps first; open screenshots only if the text does not explain the failure, and do not explore the repository beyond the files in the diff and the code those steps exercise.
         2. From that evidence, decide the real cause: (a) the implementation is incomplete or wrong, or (b) the code is right and the test scenario, data or environment was at fault. Do not guess; tie the cause to the failing step in the report.
         3. For (a): implement the smallest correct change that makes the whole behaviour work, not only the failed assertion. Check the other paths of the same behaviour and follow the existing conventions. Build the project and run the relevant tests.
         4. For (b): change no code.
