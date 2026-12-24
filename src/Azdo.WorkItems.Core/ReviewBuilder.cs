@@ -126,6 +126,7 @@ public static class ReviewBuilder
         var startInfo = new ProcessStartInfo("git")
         {
             WorkingDirectory = repo,
+            RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
@@ -138,6 +139,8 @@ public static class ReviewBuilder
 
         using var process = Process.Start(startInfo)
             ?? throw new InvalidOperationException("Could not start git.");
+        // Git must not inherit the MCP server's stdin pipe: on Windows it hangs while the server is reading it.
+        process.StandardInput.Close();
         var output = process.StandardOutput.ReadToEndAsync(ct);
         var error = process.StandardError.ReadToEndAsync(ct);
         await process.WaitForExitAsync(ct);

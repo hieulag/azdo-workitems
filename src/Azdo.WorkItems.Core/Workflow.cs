@@ -28,32 +28,39 @@ public static class Workflow
 
     public static async Task<int> FixAsync(int id, WorkflowOptions o, CancellationToken ct = default)
     {
+        var promptFile = await PrepareFixAsync(id, o, ct);
+        var command = AgentRunner.Build(AgentRunner.ResolveAgent(o.Agent), promptFile, null, o.Model, o.UsageOutputFile);
+        var exitCode = await AgentRunner.RunAsync(command, o.RepoDir, ct);
+        if (exitCode == 0 && o.PlanFile is not null &&
+            await OutsidePlanWarningAsync(o.RepoDir, o.PlanFile, ct) is { } warning)
+            Console.Error.WriteLine(warning);
+        return exitCode;
+    }
+
+    public static async Task<string> PrepareFixAsync(int id, WorkflowOptions o, CancellationToken ct = default)
+    {
         var paths = new WorkspacePaths(o.RepoDir, id);
         EnsureExported(paths);
         var domainContext = await DomainContext.WriteAsync(
             o.RepoDir, null, paths.Markdown, Path.Combine(paths.Dir, "domain-context.md"), ct);
-        var promptFile = WritePrompt(paths, "fix.md", PromptBuilder.Fix(paths, o.Language, o.PlanFile, domainContext));
-        var command = AgentRunner.Build(AgentRunner.ResolveAgent(o.Agent), promptFile, null, o.Model, o.UsageOutputFile);
-        var exitCode = await AgentRunner.RunAsync(command, o.RepoDir, ct);
-        if (exitCode == 0 && o.PlanFile is not null)
-            await WarnOutsidePlanAsync(o.RepoDir, o.PlanFile, ct);
-        return exitCode;
+        return WritePrompt(paths, "fix.md", PromptBuilder.Fix(paths, o.Language, o.PlanFile, domainContext));
     }
 
-    private static async Task WarnOutsidePlanAsync(string repo, string planFile, CancellationToken ct)
+    public static async Task<string?> OutsidePlanWarningAsync(string repo, string planFile, CancellationToken ct = default)
     {
         try
         {
             var planned = PlanScope.PlannedFiles(planFile);
             if (planned.Count == 0)
-                return;
+                return null;
             var outside = PlanScope.OutsidePlan(await PlanScope.ChangedFilesAsync(repo, ct), planned);
-            if (outside.Count > 0)
-                Console.Error.WriteLine($"Warning: {outside.Count} changed file(s) are not in the plan's \"Files to change\": {string.Join(", ", outside)}");
+            return outside.Count == 0
+                ? null
+                : $"Warning: {outside.Count} changed file(s) are not in the plan's \"Files to change\": {string.Join(", ", outside)}";
         }
         catch (Exception ex) when (ex is InvalidOperationException or IOException or System.ComponentModel.Win32Exception)
         {
-            Console.Error.WriteLine($"Warning: scope check skipped: {ex.Message}");
+            return $"Warning: scope check skipped: {ex.Message}";
         }
     }
 

@@ -7,9 +7,23 @@ Có hai cách dùng:
 | Cách | Lệnh | Dùng khi |
 | --- | --- | --- |
 | CLI | `azdo-wi` | Tự chạy trong terminal, rồi đưa file `.md` cho AI |
-| MCP | `azdo-wi-mcp` | Để Copilot tự gọi tool khi bạn dán URL task |
+| MCP | `azdo-wi-mcp` | Để Kiro, Copilot hoặc agent MCP khác gọi tool trong workspace |
 
-## 1. Cài đặt (đã cài trên máy này)
+## Mục lục
+
+1. [Cài đặt và cập nhật](#1-cài-đặt-và-cập-nhật)
+2. [Xác thực Azure DevOps](#2-xác-thực-azure-devops)
+3. [Dùng CLI](#3-dùng-cli)
+4. [Dùng MCP trong VS Code hoặc Kiro](#4-dùng-mcp-trong-vs-code-hoặc-kiro)
+5. [Prompt cookbook: Kiro qua MCP](#5-prompt-cookbook-kiro-via-mcp)
+6. [Flow đầy đủ bằng CLI](#6-flow-đầy-đủ-bằng-cli-get-implement-verify-review-post)
+7. [Checklist và xử lý sự cố](#7-checklist-và-xử-lý-sự-cố)
+8. [Giới hạn hiện tại](#8-giới-hạn-hiện-tại)
+
+## 1. Cài đặt và cập nhật
+
+Các lệnh sau chạy từ thư mục gốc của repository AzdoWorkItemTool. Máy mới cần .NET SDK phù hợp
+với target framework của project; dùng agent CLI (Copilot/Claude) chỉ khi chạy các luồng CLI cần agent.
 
 Kiểm tra:
 
@@ -17,20 +31,7 @@ Kiểm tra:
 dotnet tool list -g
 ```
 
-Phải thấy `azdo.workitems.cli` và `azdo.workitems.mcp`. Nếu cần cài lại hoặc cập nhật sau khi sửa code:
-
-```powershell
-cd D:\Datatyk\AzdoWorkItemTool
-dotnet pack -c Release -o nupkg
-dotnet tool update -g Azdo.WorkItems.Cli --add-source .\nupkg
-dotnet tool update -g Azdo.WorkItems.Mcp --add-source .\nupkg
-```
-
-Gỡ: `dotnet tool uninstall -g Azdo.WorkItems.Cli` (và `Azdo.WorkItems.Mcp`).
-
-### Build và cài tool global (máy mới hoặc sau khi sửa code)
-
-Yêu cầu: .NET 10 SDK (CLI nhắm `net10.0`), `git`, và Copilot CLI (`copilot`) nếu dùng agent mặc định.
+Phải thấy `azdo.workitems.cli` và `azdo.workitems.mcp`. Cài lần đầu hoặc cập nhật:
 
 ```powershell
 cd D:\Datatyk\AzdoWorkItemTool
@@ -40,14 +41,22 @@ dotnet pack -c Release -o nupkg
 dotnet tool install -g Azdo.WorkItems.Cli --add-source .\nupkg --prerelease
 dotnet tool install -g Azdo.WorkItems.Mcp --add-source .\nupkg --prerelease
 
-# Cập nhật khi đã cài (bản hiện tại là preview nên cần --prerelease)
+# Cập nhật khi đã cài (bản preview cần --prerelease)
 dotnet tool update -g Azdo.WorkItems.Cli --add-source .\nupkg --prerelease
 dotnet tool update -g Azdo.WorkItems.Mcp --add-source .\nupkg --prerelease
 
 azdo-wi          # in hướng dẫn nếu cài thành công
+azdo-wi-mcp      # khởi động MCP server; Ctrl+C để dừng kiểm tra
 ```
 
 Nếu `azdo-wi` không nhận ra, mở terminal mới để nhận `%USERPROFILE%\.dotnet\tools` trong PATH. Muốn cài đúng một bản, thêm `--version <số-phiên-bản>` (số phiên bản lấy trong `Directory.Build.props`). Nếu `dotnet pack` bị lỗi vì đã có file cũ, tăng `<Version>` trong `Directory.Build.props` rồi pack lại. Chỉ cài được bản đã được pack ra `nupkg`.
+
+Gỡ tool khi không còn dùng:
+
+```powershell
+dotnet tool uninstall -g Azdo.WorkItems.Cli
+dotnet tool uninstall -g Azdo.WorkItems.Mcp
+```
 
 ## 2. Xác thực
 
@@ -226,7 +235,10 @@ azdo-wi run 1234 --app-url https://localhost:5001
 - `suggest-revise` đọc lại phần bạn sửa/trả lời và `--note`, chuyển câu đã trả lời sang Decisions, ghi Changelog, giữ bản cũ ở `plan/history/`. Nó luôn đặt lại dòng đầu thành `Status: Draft`; chỉ bạn mới được duyệt.
 - Khi plan là `Status: Approved`, `implement`/`verify`/`run` sẽ làm theo plan, dùng kịch bản test của plan, **bỏ qua bước get** (thêm `--refresh` để lấy lại) và ghi mọi chỗ lệch plan vào summary. Plan còn Draft thì `implement`/`run` bị chặn trừ khi thêm `--no-plan`. Không có plan thì hành vi như cũ.
 
-## 4. Dùng qua MCP (Copilot tự gọi)
+## 4. Dùng MCP trong VS Code hoặc Kiro
+
+MCP server có thể dùng trong VS Code, Kiro IDE và MCP client tương thích khác. Hai IDE dùng cấu trúc
+JSON khác nhau: VS Code dùng `servers`, còn Kiro dùng `mcpServers`.
 
 ### Cấu hình VS Code
 
@@ -243,30 +255,262 @@ Tạo `.vscode\mcp.json` trong repo (hoặc dùng lệnh **MCP: Open User Config
 }
 ```
 
-Sau đó mở Copilot Chat ở chế độ Agent, bật tool `azdo-workitems` (biểu tượng công cụ), và khởi động server nếu VS Code hỏi.
+Sau đó mở Copilot Chat ở chế độ Agent, bật server/tool `azdo-workitems`, và khởi động server nếu VS Code hỏi.
 
-### Cách nói với Copilot
+### Cấu hình Kiro IDE
+
+Trước tiên cài MCP tool global trên cùng máy với Kiro. Tại thư mục AzdoWorkItemTool:
+
+```powershell
+dotnet pack .\src\Azdo.WorkItems.Mcp\Azdo.WorkItems.Mcp.csproj -c Release -o .\nupkg
+dotnet tool install -g Azdo.WorkItems.Mcp --add-source .\nupkg --prerelease
+```
+
+Nếu đã cài thì dùng `dotnet tool update -g Azdo.WorkItems.Mcp --add-source .\nupkg --prerelease`.
+Mở Kiro Command Palette (`Ctrl+Shift+P`), chọn **Kiro: Open workspace MCP config (JSON)** rồi thêm:
+
+```json
+{
+  "mcpServers": {
+    "azdo-workitems": {
+      "command": "azdo-wi-mcp",
+      "args": [],
+      "disabled": false,
+      "autoApprove": [],
+      "disabledTools": ["post_review_to_work_item"]
+    }
+  }
+}
+```
+
+`disabledTools` cố ý khóa tool đăng comment lúc bắt đầu. Khi đã preview và muốn đăng, bỏ
+`post_review_to_work_item` khỏi danh sách này rồi kết nối lại MCP. Để đăng cần Azure DevOps
+**Work Items Read & Write**; không bật `autoApprove` cho các tool.
+
+Xác thực bằng `az login` hoặc biến môi trường user `AZDO_PAT`. Nếu vừa đặt biến, đóng và mở lại Kiro
+để tiến trình MCP nhận biến mới. Không ghi PAT vào JSON, prompt, source control hoặc file trong repo.
+Có thể thêm `AZDO_ORG_URL` vào biến môi trường nếu dùng ID trần hoặc `list_my_work_items`; URL work
+item đầy đủ thường đã bao gồm organization.
+
+Kiểm tra server trong MCP panel của Kiro. Nếu không khởi động, chạy `azdo-wi-mcp` từ terminal mới để
+xác nhận tool có trong PATH, xem MCP Logs và khởi động lại Kiro. Cấu hình MCP local dạng stdio này
+dùng cho Kiro IDE/CLI có thể chạy process trên máy đó. Với Kiro Web/Mobile, kiểm tra MCP server
+được chạy ở môi trường nào; không mặc định process local trên desktop sẽ khả dụng trong phiên cloud.
+
+Để test giao diện, Kiro cần có browser MCP như Playwright được cài và kết nối riêng. Hãy lưu ảnh/video
+vào thư mục Evidence do `prepare_review_run` trả về. Kiro không tự nhận cấu hình Playwright theo từng
+lượt mà CLI Copilot/Claude tạo cho `verify`; xem thêm lưu ý trong [flow Kiro](#prompt-run-đầy-đủ-cho-kiro).
+
+### Dùng MCP trong Agent Chat
 
 - "Đọc task https://bitank.visualstudio.com/.../?workitem=3375 và phân tích nguyên nhân lỗi."
 - "Liệt kê task đang gán cho tôi."
 - "Lấy task 3375 rồi sửa theo mô tả."
 
-Ví dụ cho cả luồng trong Copilot Chat (chế độ **Agent**, mở đúng repo đích):
+Trong VS Code hoặc Kiro, mở đúng repo ứng dụng và yêu cầu Agent Chat làm việc. Ví dụ:
 
-> Dùng `get_work_item` lấy task `<URL task>`, sửa theo acceptance criteria và chạy build/test. Ghi nguyên nhân và thay đổi vào `.workitems/<id>/summary.md`. Gọi `prepare_review_run` để lấy thư mục lưu bằng chứng và hướng dẫn dựng dữ liệu. Với `AIAdmin`, khởi động app bằng `dotnet run --project .\AI.Web --launch-profile https` và chờ `https://localhost:8009` phản hồi. Nếu có Playwright MCP được phê duyệt, làm theo hướng dẫn dựng dữ liệu của tool trước khi test. Ghi báo cáo, rồi gọi `build_review_package` và `preview_review_post` với đúng Run ID. Cho tôi xem trước, không tự đăng hoặc xóa file.
+> Dùng `get_work_item` lấy task `<URL task>`, sửa theo acceptance criteria và chạy build/test trong repo đang mở. Ghi nguyên nhân và thay đổi vào `.workitems/<id>/summary.md`. Nếu cần browser test, gọi `prepare_review_run` với `repoDir` là đường dẫn tuyệt đối của repo, làm theo hướng dẫn dựng dữ liệu và lưu evidence vào đúng thư mục trả về. Gọi `build_review_package`, sau đó `preview_review_post` với đúng Run ID. Dừng để tôi duyệt; không tự đăng hoặc xóa file.
 
 MCP cung cấp các tool sau; agent trong chat tự điều phối các bước, không có tool `run` riêng:
 
 - `get_work_item(urlOrId, outputDir?)`: lấy task, trả về Markdown và lưu file.
 - `list_my_work_items(project?, orgUrl?)`: liệt kê task của bạn. Cần `AZDO_ORG_URL` hoặc truyền `orgUrl`.
+- `prepare_step(step, urlOrId, repoDir, ...)`: chuẩn bị bước `suggest-implement`, `suggest-revise` hoặc `implement` và trả prompt cho agent làm.
+- `complete_step(step, id, repoDir)`: kiểm tra kết quả của bước đã chuẩn bị.
 - `prepare_review_run(id, repoDir?, allowDevData?)`: tạo thư mục và trả hướng dẫn dựng dữ liệu. Chỉ truyền `allowDevData: true` khi người dùng cho phép chỉnh dữ liệu dev dùng chung trong lượt này.
 - `build_review_package(id, repoDir?, runId?)`: tạo review local từ giải thích, báo cáo test, bằng chứng và diff.
 - `preview_review_post(urlOrId, runId, repoDir?)`: xem trước comment và danh sách đính kèm.
 - `post_review_to_work_item(urlOrId, runId, repoDir?, cleanLocal?)`: chỉ dùng sau khi bạn duyệt; chỉ bật `cleanLocal` nếu bạn muốn dọn file.
 
-Lưu ý: file `.workitems` sẽ được lưu theo thư mục làm việc của MCP server, thường là thư mục workspace đang mở.
+Lưu ý: tool mặc định lưu theo thư mục làm việc của MCP server. Hãy truyền `outputDir`/`repoDir` với
+đường dẫn tuyệt đối của repo ứng dụng nếu không chắc MCP server đang chạy từ thư mục nào.
 
-## 4b. Luồng đầy đủ: get → implement → verify → review → post
+## 5. Prompt cookbook: Kiro via MCP
+
+Các MCP tool dưới đây thay thế một phần thao tác của CLI; không có MCP tool tên `run`. Dùng prompt
+riêng cho tác vụ nhỏ, hoặc dùng [prompt run đầy đủ](#prompt-run-đầy-đủ-cho-kiro) để Kiro điều phối
+chuỗi `get → implement → verify → repair (nếu FAIL) → review → preview`.
+
+### `get` — lấy một work item
+
+> Gọi `get_work_item` với URL `<URL work item>` và `outputDir` là `<repo tuyệt đối>\.workitems`.
+> Đọc nội dung đã lấy, tóm tắt yêu cầu, acceptance criteria, repro steps, comments và attachment.
+> Không sửa code cho đến khi tôi yêu cầu.
+
+### `mine` — liệt kê work item đang assign cho tôi
+
+> Gọi `list_my_work_items` với `project` là `<tên project>` và `orgUrl` là `<organization URL>`.
+> Liệt kê id, loại, trạng thái, tiêu đề và iteration. Nếu tôi không chỉ định project, hỏi trước khi
+> gọi hoặc dùng organization đã cấu hình; không tự đoán organization.
+
+### `prepare_review_run` — chuẩn bị lượt verify
+
+> Gọi `prepare_review_run` cho work item `<id>`, đặt `repoDir` là `<repo tuyệt đối>`,
+> `allowDevData: false`. Trả lại Run ID, report path, Evidence path và toàn bộ hướng dẫn dựng dữ
+> liệu. Chưa thực hiện thao tác nào trên dữ liệu dùng chung.
+
+### `build_review_package` — tạo review local
+
+> Với work item `<id>`, repo `<repo tuyệt đối>` và Run ID `<run-id>`, kiểm tra `summary.md`,
+> `test-report.md`, Evidence và git diff. Gọi `build_review_package` với đúng `repoDir` và `runId`.
+> Đọc review được tạo, báo rõ các file ngoài plan và vấn đề chưa xác minh. Không đăng.
+
+### `preview_review_post` — xem trước comment
+
+> Gọi `preview_review_post` cho `<URL work item>`, Run ID `<run-id>` và repo `<repo tuyệt đối>`.
+> Hiển thị nội dung comment cùng attachment dự định đăng; không upload, không xóa file.
+
+### `structure` — tài liệu cấu trúc repo
+
+MCP server hiện **không có tool `structure`**. Có thể nhờ Kiro đọc repo và tạo/duy trì tài liệu bằng
+khả năng đọc/ghi file của Agent, nhưng việc đó không áp dụng sandbox giới hạn output như lệnh CLI.
+Nếu cần đúng hành vi và giới hạn quyền của tool, chạy `azdo-wi structure` từ terminal bằng Copilot
+CLI hoặc Claude Code.
+
+Prompt để Kiro tạo bản tài liệu thủ công:
+
+> Phân tích repo hiện tại và tạo tài liệu kiến trúc, module, API, dữ liệu, cấu hình, test, dependency
+> cùng inventory file trong `docs/project-structure/`. Chỉ dựa trên source thực tế, dẫn chứng bằng
+> path/symbol, nêu rõ nội dung chưa xác minh. Không đọc hoặc đưa secret vào tài liệu; không sửa source.
+> Trước khi ghi file, liệt kê các file dự định tạo/thay đổi để tôi duyệt.
+
+### `decompose` — đề xuất Task con từ work item
+
+MCP server **không có tool tạo child Task**. Kiro có thể lấy ticket bằng `get_work_item` rồi soạn
+`tasks.json`/`tasks.md` thủ công, nhưng thao tác tạo item thật chỉ thực hiện qua CLI
+`azdo-wi decompose ... --parent ... --create` sau khi plan đã được người dùng duyệt.
+
+> Gọi `get_work_item` với URL `<URL work item>` và lưu vào `<repo>\.workitems`. Đọc yêu cầu,
+> attachment có thể đọc được và các trang trong `docs/project-structure/`. Đề xuất các Task độc lập
+> có acceptance criteria và dependencies rõ ràng; ghi bản nháp vào
+> `.workitems/<id>/decomposition/`. Đặt status là `Draft`. Không gọi API tạo hoặc sửa work item.
+> Nêu rõ attachment/ngữ cảnh nào không đọc được.
+
+### `suggest-fix` — đề xuất hướng sửa
+
+> Gọi `get_work_item` cho `<URL work item>`, lưu vào `<repo>\.workitems`; đọc cấu trúc repo và code
+> liên quan. Viết đề xuất chỉ-đọc vào `.workitems/<id>/suggest-fix/suggestion.md`, gồm hiểu yêu cầu,
+> nguyên nhân có path:line, các bước sửa, rủi ro, lựa chọn khác, test plan và câu hỏi mở. Không sửa
+> source.
+
+### `suggest-implement` / `suggest-revise` — lập và chỉnh plan
+
+Tool `prepare_step` làm cùng phần chuẩn bị như CLI (tải ticket, chọn structure docs và terms/flows, lập
+danh sách attachment, backup plan cũ) và trả về đúng prompt mà CLI dùng. Agent viết plan, rồi
+`complete_step` ép plan về `Draft` và cảnh báo nếu có file ngoài plan bị sửa.
+
+> Gọi `prepare_step` với `step` là `suggest-implement`, `urlOrId` là `<URL work item>` và `repoDir` là
+> `<repo tuyệt đối>`. Làm đúng hướng dẫn trả về, xong gọi `complete_step` và báo cho tôi mọi cảnh báo.
+
+Để revise plan (sau khi bạn đã trả lời câu hỏi hoặc sửa plan):
+
+> Gọi `prepare_step` với `step` là `suggest-revise`, `urlOrId` là `<URL work item>`, `repoDir` là
+> `<repo tuyệt đối>`, `note` là `<ghi chú của tôi>`. Làm đúng hướng dẫn trả về rồi gọi `complete_step`.
+
+Tham số tùy chọn giống CLI: `language`, `force` (ghi đè plan cũ), `refresh` (tải lại ticket khi revise),
+`structureDir`, `allDocs`. Plan luôn ở trạng thái `Draft`; chỉ bạn đổi thành `Status: Approved`.
+
+### `implement` — sửa code và kiểm thử tự động
+
+> Gọi `prepare_step` với `step` là `implement`, `urlOrId` là `<URL work item>` và `repoDir` là
+> `<repo tuyệt đối>`. Làm đúng hướng dẫn trả về, xong gọi `complete_step` và báo cho tôi mọi cảnh báo.
+
+Như CLI: plan `Approved` được dùng làm hợp đồng, plan `Draft` sẽ chặn (chỉ truyền `noPlan: true` khi bạn
+muốn bỏ qua plan). `complete_step` yêu cầu `summary.md` đã được viết và cảnh báo file sửa ngoài
+"Files to change".
+
+### `verify` — xác minh bằng browser
+
+> Gọi `prepare_review_run` với work item id `<id>` và `repoDir` `<repo tuyệt đối>`.
+> Dùng browser MCP đã cấu hình để kiểm thử `<app URL>`; nếu cần khởi động app, chạy lệnh
+> `<startup command>`. Làm theo hướng dẫn dựng dữ liệu của tool. Chỉ sửa dữ liệu dùng chung khi tôi
+> cho phép rõ ràng trong lượt này (`allowDevData: true`). Lưu ảnh/video vào Evidence path được trả về
+> và ghi `test-report.md` với kết quả `PASS`, `FAIL` hoặc `BLOCKED` trung thực. Nếu không dựng lại
+> được trạng thái ban đầu hoặc thiếu quyền/công cụ, báo `BLOCKED`; không tuyên bố PASS.
+
+Report bắt đầu bằng đúng bốn dòng `Result: PASS|FAIL|BLOCKED`, `Summary: ...`, `Not tested: ...`,
+`Test data: ...`; nêu rõ kỳ vọng/thực tế, phản hồi API liên quan đã được làm sạch và kết quả cleanup.
+Nếu browser test không chạy được, không tự điền PASS.
+
+### `repair` — sửa sau khi verify FAIL
+
+MCP không có tool repair riêng; Kiro có thể sửa code trong workspace rồi bắt đầu một lượt verify mới:
+
+> Đọc `.workitems/<id>/runs/<run-id>/test-report.md` và summary. Chỉ sửa theo nguyên nhân của
+> `FAIL`; không xử lý `BLOCKED` bằng cách đoán hoặc tiếp tục thao tác có thể ghi dữ liệu. Chạy test
+> liên quan, ghi thay đổi vào `summary.md` và
+> `.workitems/<id>/runs/<run-id>/repair.md` (dòng đầu `Repair: FIXED` hoặc `Repair: NO-CODE-CHANGE`),
+> rồi gọi `prepare_review_run` để tạo Run ID mới và verify lại đúng một lần.
+
+### `walkthrough` — giải thích thay đổi code
+
+MCP không có tool walkthrough. Kiro có thể dùng workspace/git tools để tạo bản giải thích, nhưng đây
+không phải lệnh `azdo-wi walkthrough` và không được giới hạn quyền ghi như CLI.
+
+> Đọc diff của repo hiện tại so với `<base ref>` và work item `<id>` nếu có. Tạo walkthrough chỉ-đọc
+> trong `.workitems/<id>/walkthrough/walkthrough.md`: mục tiêu thay đổi, sơ đồ tổng quan, file và
+> symbol liên quan, hành vi trước/sau, ví dụ, test, rủi ro và thứ tự review. Không sửa source.
+
+### `terms`, `flows`, `usage` và `login`
+
+Các lệnh này không có MCP tool tương ứng. `terms`/`flows` cần validator của CLI; `usage` đọc số liệu
+Copilot CLI, không đo credits Kiro; `login` mở Edge profile của CLI, không đăng nhập browser MCP của
+Kiro. Chạy CLI tương ứng nếu cần đúng chức năng. Kiro có thể đăng nhập riêng trong browser do Kiro
+Playwright MCP điều khiển.
+
+### `post` — chỉ đăng sau khi người dùng duyệt
+
+Tool `post_review_to_work_item` được khóa mặc định trong cấu hình Kiro ở trên. Sau khi preview và
+người dùng đồng ý rõ ràng, mở tool rồi dùng prompt:
+
+> Tôi duyệt đăng preview vừa xem. Gọi `post_review_to_work_item` cho đúng work item, Run ID và repo
+> đã preview. Đặt `cleanLocal: false`; không dọn file local trừ khi tôi yêu cầu riêng.
+
+### Prompt `run` đầy đủ cho Kiro
+
+Prompt này để Kiro điều phối cả flow bằng các MCP tool cộng với khả năng sửa code, terminal và browser
+của Kiro Agent. Mở Kiro tại repo ứng dụng, điền URL/app/start command và giữ lại điểm dừng duyệt
+trước khi đăng:
+
+> Thực hiện đầy đủ flow cho Azure DevOps work item `<URL>` trong repo hiện tại `<repo tuyệt đối>`.
+>
+> **Implement:** gọi `prepare_step` với `step: implement`, `urlOrId` là URL trên và `repoDir` là repo
+> này (tool tự tải ticket và kiểm tra plan). Nếu tool báo plan chưa được duyệt, dừng và yêu cầu tôi
+> duyệt. Làm đúng hướng dẫn trả về, nêu rõ attachment không đọc được, rồi gọi `complete_step` và báo
+> mọi cảnh báo. Không commit/push.
+>
+> **Verify:** với task có UI, gọi `prepare_review_run` cho `<id>` với `repoDir` là `<repo tuyệt đối>`.
+> Dùng browser MCP để kiểm tra `<app URL>`; khởi động app bằng `<startup command>` nếu cần. Làm
+> theo hướng dẫn dựng trạng thái dữ liệu của tool. Mặc định không thay đổi dữ liệu dùng chung; chỉ
+> đặt `allowDevData: true` nếu tôi cho phép rõ ràng. Lưu bằng chứng vào đúng Evidence path và tạo
+> `test-report.md` với kết quả thật. Nếu task backend-only và tôi cho phép bỏ browser test, ghi rõ
+> phần không test; nếu không rõ, hỏi tôi. Nếu điều kiện không thể kiểm chứng, kết quả là `BLOCKED`.
+>
+> **Repair:** nếu và chỉ nếu kết quả là `FAIL`, tìm nguyên nhân, sửa code, cập nhật summary, tạo
+> Run ID mới bằng `prepare_review_run` và verify lại đúng một lần. Không tự repair `BLOCKED`.
+>
+> **Review:** gọi `build_review_package` với đúng `repoDir` và Run ID cuối cùng. Sau đó gọi
+> `preview_review_post` cho đúng work item và Run ID. Trình bày kết quả, đường dẫn review/evidence,
+> test đã chạy và các rủi ro. Dừng để tôi kiểm tra. Không gọi `post_review_to_work_item`, không
+> đăng comment và không xóa file cho đến khi tôi xác nhận rõ ràng.
+
+**Lưu ý:** đây là prompt điều phối, không phải lệnh `azdo-wi run` được thực thi bên trong MCP. MCP
+không tự điều khiển app, shell hoặc browser. Kết quả phụ thuộc vào quyền của Kiro Agent và MCP tools
+đã bật. Với Kiro cần cấu hình browser MCP riêng; `verify` của CLI hiện tự tạo cấu hình Playwright
+theo từng lượt cho Copilot/Claude CLI, nhưng không chuyển cấu hình đó tự động sang Kiro.
+
+### Các lệnh CLI chưa có MCP tương đương trực tiếp
+
+| CLI | Qua MCP |
+| --- | --- |
+| `get`, `mine` | Có tool tương ứng: `get_work_item`, `list_my_work_items`. |
+| `suggest-implement`, `suggest-revise`, `implement` | `prepare_step` + `complete_step`: cùng phần chuẩn bị, prompt và bước kiểm tra với CLI. Khác ở chỗ agent của IDE thực hiện nên không bị khóa quyền như CLI. |
+| `verify`, `repair`, `review`, `post` | Kiro phối hợp workspace tools và các MCP tool ở trên; không có một tool riêng cho mỗi lệnh. |
+| `run` | Dùng prompt đầy đủ ở trên; đây là chuỗi thao tác do Agent điều phối, không phải một MCP `run` tool. |
+| `structure`, `decompose`, `suggest-fix`, `walkthrough` | Chưa có tool MCP tương ứng; có thể yêu cầu Kiro làm bằng workspace tools, nhưng không tương đương CLI. |
+| `terms`, `flows`, `usage`, `login` | Không có tool MCP tương ứng. Dùng CLI để validate terms/flows, xem usage Copilot hoặc đăng nhập Edge profile của CLI. |
+
+## 6. Flow đầy đủ bằng CLI: get → implement → verify → review → post
 
 Chạy các lệnh này trong thư mục gốc của repo cần sửa (hoặc dùng `--repo`). Mọi thứ nằm trong `.workitems\<id>\`.
 
@@ -351,7 +595,7 @@ Kết quả gồm từng bước, từng lượt và tổng phần đã đo củ
 
 Cần Copilot CLI có `--usage-output-file`. Với bản cũ, cập nhật Copilot CLI hoặc dùng `--no-usage` cho `implement`, `verify` và `run`. Không tự nhập số liệu lịch sử, phiên Copilot Chat qua MCP, Claude hoặc agent tùy chỉnh.
 
-## 5. Checklist test thử
+## 7. Checklist và xử lý sự cố
 
 Chạy lần lượt:
 
@@ -362,8 +606,6 @@ Chạy lần lượt:
 5. Thử MCP: hỏi Copilot "đọc task <URL>" và xem nó có gọi `get_work_item` không.
 6. Thử lỗi: đặt `AZDO_PAT` sai (`$env:AZDO_PAT="x"`) → phải ra thông báo credential invalid, không bị treo.
 
-## 6. Xử lý sự cố
-
 | Triệu chứng | Cách xử lý |
 | --- | --- |
 | `non-JSON response` / `401` | PAT sai/hết hạn hoặc phiên `az login` hết; đăng nhập lại |
@@ -373,10 +615,10 @@ Chạy lần lượt:
 | `az` không tìm thấy | Cài Azure CLI, hoặc dùng `AZDO_PAT` |
 | `No authentication information found` ngay sau `== verify ==` hoặc `== fix ==` | Copilot CLI chưa xác thực GitHub. Mở `copilot`, nhập `/login`, rồi chạy lại lệnh `azdo-wi` từ repo đích. Không cần chạy lại `azdo-wi login` để sửa lỗi này. |
 | `could not be converted to System.DateTimeOffset. Path: $.timestamp` ngay sau `== fix ==` hoặc `== verify ==` | Có thể bản GitHub Copilot CLI đang chạy không tương thích với SDK dùng để lấy danh sách model. Trong CMD, chạy `where copilot` và `copilot --version`; bản 1.0.115 đã được kiểm tra với `azdo-wi` 1.7.0. Cập nhật GitHub Copilot CLI, mở terminal mới và kiểm tra lại phiên bản. Có thể dùng `--model default` để bỏ qua bước lấy danh sách model; cờ này cũng tắt đánh giá AI. |
-| Copilot không thấy tool MCP | Kiểm tra `azdo-wi-mcp` chạy được trong terminal mới, rồi khởi động lại server MCP trong VS Code |
+| Kiro/VS Code không thấy tool MCP | Kiểm tra `azdo-wi-mcp` chạy được trong terminal mới, kiểm tra đúng khóa `mcpServers` (Kiro) hoặc `servers` (VS Code), xem MCP Logs và khởi động lại IDE |
 | Ảnh không hiện | Mở file `.md` đúng vị trí, ảnh nằm trong thư mục cùng tên id cạnh file `.md` |
 
-## 7. Giới hạn hiện tại
+## 8. Giới hạn hiện tại
 
 - Chỉ hỗ trợ Azure DevOps Services (`dev.azure.com`, `*.visualstudio.com`), chưa hỗ trợ Azure DevOps Server on-prem.
 - Chưa lấy branch/PR liên kết.

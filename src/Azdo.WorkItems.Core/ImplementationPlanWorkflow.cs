@@ -12,9 +12,36 @@ public sealed record PlanOptions(
     string? Note = null,
     bool AllDocs = false);
 
+// Before is the plan fingerprint taken before the agent ran, to tell whether it wrote anything.
+public sealed record PreparedPlan(ImplementationPlanPaths Paths, string Before);
+
 public static class ImplementationPlanWorkflow
 {
     public static async Task<int> CreateAsync(
+        WorkItemReference reference, PlanOptions options, CancellationToken ct = default)
+    {
+        var paths = Prepare(reference, options);
+        var command = AgentRunner.BuildRestricted(
+            AgentRunner.ResolveAgent(options.Agent), paths.Prompt, paths.Directory, options.Model, paths.RepoDir);
+        var prepared = await PrepareCreateAsync(reference, options, ct);
+
+        var exitCode = await AgentRunner.RunAsync(command, paths.RepoDir, ct);
+        if (exitCode != 0)
+            return exitCode;
+        if (!await CompleteAsync(prepared, ct))
+        {
+            Console.Error.WriteLine("The agent finished but wrote no implementation plan. Check the agent output above.");
+            return 1;
+        }
+
+        Console.Error.WriteLine($"Implementation plan (Draft): {paths.Plan}");
+        Console.Error.WriteLine("Next: answer the open questions and edit the plan, optionally run 'azdo-wi suggest-revise' to apply your answers,");
+        Console.Error.WriteLine("then change the first line to 'Status: Approved' and run 'azdo-wi run' (or 'fix').");
+        return 0;
+    }
+
+    // Everything up to the agent step: export, context selection and the prompt file.
+    public static async Task<PreparedPlan> PrepareCreateAsync(
         WorkItemReference reference, PlanOptions options, CancellationToken ct = default)
     {
         var paths = Prepare(reference, options);
@@ -22,8 +49,6 @@ public static class ImplementationPlanWorkflow
             throw new InvalidOperationException(
                 $"An implementation plan already exists: {paths.Plan}. Use 'azdo-wi suggest-revise' to refine it, or --force to start over.");
 
-        var command = AgentRunner.BuildRestricted(
-            AgentRunner.ResolveAgent(options.Agent), paths.Prompt, paths.Directory, options.Model, paths.RepoDir);
         Directory.CreateDirectory(paths.Directory);
         BackupExisting(paths);
         var markdown = await ExportAsync(reference, options, paths, refresh: true, ct);
@@ -40,32 +65,38 @@ public static class ImplementationPlanWorkflow
             reference.Id, Relative(paths, paths.Markdown), Relative(paths, paths.Attachments), structureDocs, prior,
             Relative(paths, paths.Plan), options.Language), ct);
 
-        var before = ImplementationPlan.Fingerprint(paths.Plan);
-        var exitCode = await AgentRunner.RunAsync(command, paths.RepoDir, ct);
-        if (exitCode != 0)
-            return exitCode;
-        if (!File.Exists(paths.Plan) || ImplementationPlan.Fingerprint(paths.Plan) == before)
-        {
-            Console.Error.WriteLine("The agent finished but wrote no implementation plan. Check the agent output above.");
-            return 1;
-        }
-
-        await ImplementationPlan.ForceDraftAsync(paths.Plan, ct);
-        Console.Error.WriteLine($"Implementation plan (Draft): {paths.Plan}");
-        Console.Error.WriteLine("Next: answer the open questions and edit the plan, optionally run 'azdo-wi suggest-revise' to apply your answers,");
-        Console.Error.WriteLine("then change the first line to 'Status: Approved' and run 'azdo-wi run' (or 'fix').");
-        return 0;
+        return new(paths, ImplementationPlan.Fingerprint(paths.Plan));
     }
 
     public static async Task<int> ReviseAsync(
         WorkItemReference reference, PlanOptions options, CancellationToken ct = default)
     {
         var paths = Prepare(reference, options);
+        var command = AgentRunner.BuildRestricted(
+            AgentRunner.ResolveAgent(options.Agent), paths.Prompt, paths.Directory, options.Model, paths.RepoDir);
+        var prepared = await PrepareReviseAsync(reference, options, ct);
+
+        var exitCode = await AgentRunner.RunAsync(command, paths.RepoDir, ct);
+        if (exitCode != 0)
+            return exitCode;
+        if (!await CompleteAsync(prepared, ct))
+        {
+            Console.Error.WriteLine("The agent finished but did not change the plan. Check the agent output above.");
+            return 1;
+        }
+
+        Console.Error.WriteLine($"Revised plan (Draft): {paths.Plan}");
+        Console.Error.WriteLine($"Previous version kept in {paths.History}. Re-approve with 'Status: Approved' when satisfied.");
+        return 0;
+    }
+
+    public static async Task<PreparedPlan> PrepareReviseAsync(
+        WorkItemReference reference, PlanOptions options, CancellationToken ct = default)
+    {
+        var paths = Prepare(reference, options);
         if (!File.Exists(paths.Plan))
             throw new InvalidOperationException($"No implementation plan at {paths.Plan}. Run 'azdo-wi suggest-implement' first.");
 
-        var command = AgentRunner.BuildRestricted(
-            AgentRunner.ResolveAgent(options.Agent), paths.Prompt, paths.Directory, options.Model, paths.RepoDir);
         BackupExisting(paths);
         if (!string.IsNullOrWhiteSpace(options.Note))
             await File.AppendAllTextAsync(paths.Notes,
@@ -81,20 +112,17 @@ public static class ImplementationPlanWorkflow
             reference.Id, Relative(paths, paths.Markdown), structureDocs, Relative(paths, paths.Plan),
             Relative(paths, paths.Notes), File.Exists(paths.Notes), options.Language), ct);
 
-        var before = ImplementationPlan.Fingerprint(paths.Plan);
-        var exitCode = await AgentRunner.RunAsync(command, paths.RepoDir, ct);
-        if (exitCode != 0)
-            return exitCode;
-        if (ImplementationPlan.Fingerprint(paths.Plan) == before)
-        {
-            Console.Error.WriteLine("The agent finished but did not change the plan. Check the agent output above.");
-            return 1;
-        }
+        return new(paths, ImplementationPlan.Fingerprint(paths.Plan));
+    }
 
-        await ImplementationPlan.ForceDraftAsync(paths.Plan, ct);
-        Console.Error.WriteLine($"Revised plan (Draft): {paths.Plan}");
-        Console.Error.WriteLine($"Previous version kept in {paths.History}. Re-approve with 'Status: Approved' when satisfied.");
-        return 0;
+    // False when the agent wrote or changed nothing; otherwise the plan is put back to Draft.
+    public static async Task<bool> CompleteAsync(PreparedPlan prepared, CancellationToken ct = default)
+    {
+        var plan = prepared.Paths.Plan;
+        if (!File.Exists(plan) || ImplementationPlan.Fingerprint(plan) == prepared.Before)
+            return false;
+        await ImplementationPlan.ForceDraftAsync(plan, ct);
+        return true;
     }
 
     private static ImplementationPlanPaths Prepare(WorkItemReference reference, PlanOptions options)
