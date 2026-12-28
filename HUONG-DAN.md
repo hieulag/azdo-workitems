@@ -298,8 +298,9 @@ dùng cho Kiro IDE/CLI có thể chạy process trên máy đó. Với Kiro Web/
 được chạy ở môi trường nào; không mặc định process local trên desktop sẽ khả dụng trong phiên cloud.
 
 Để test giao diện, Kiro cần có browser MCP như Playwright được cài và kết nối riêng. Hãy lưu ảnh/video
-vào thư mục Evidence do `prepare_review_run` trả về. Kiro không tự nhận cấu hình Playwright theo từng
-lượt mà CLI Copilot/Claude tạo cho `verify`; xem thêm lưu ý trong [flow Kiro](#prompt-run-đầy-đủ-cho-kiro).
+vào thư mục Evidence trong prompt do `prepare_step verify`, `next_step` hoặc `prepare_review_run`
+trả về. Kiro không tự nhận cấu hình Playwright theo từng lượt mà CLI Copilot/Claude tạo cho `verify`;
+xem thêm lưu ý trong [flow Kiro](#prompt-run-đầy-đủ-cho-kiro).
 
 ### Dùng MCP trong Agent Chat
 
@@ -311,12 +312,15 @@ Trong VS Code hoặc Kiro, mở đúng repo ứng dụng và yêu cầu Agent Ch
 
 > Dùng `get_work_item` lấy task `<URL task>`, sửa theo acceptance criteria và chạy build/test trong repo đang mở. Ghi nguyên nhân và thay đổi vào `.workitems/<id>/summary.md`. Nếu cần browser test, gọi `prepare_review_run` với `repoDir` là đường dẫn tuyệt đối của repo, làm theo hướng dẫn dựng dữ liệu và lưu evidence vào đúng thư mục trả về. Gọi `build_review_package`, sau đó `preview_review_post` với đúng Run ID. Dừng để tôi duyệt; không tự đăng hoặc xóa file.
 
-MCP cung cấp các tool sau; agent trong chat tự điều phối các bước, không có tool `run` riêng:
+MCP cung cấp các tool sau; agent trong chat thực hiện từng prompt, còn `next_step` điều phối state:
 
 - `get_work_item(urlOrId, outputDir?)`: lấy task, trả về Markdown và lưu file.
 - `list_my_work_items(project?, orgUrl?)`: liệt kê task của bạn. Cần `AZDO_ORG_URL` hoặc truyền `orgUrl`.
-- `prepare_step(step, urlOrId, repoDir, ...)`: chuẩn bị bước `suggest-implement`, `suggest-revise` hoặc `implement` và trả prompt cho agent làm.
+- `prepare_step(step, urlOrId, repoDir, ...)`: chuẩn bị bước `suggest-implement`, `suggest-revise`,
+  `implement`, `verify` hoặc `repair` và trả đúng prompt của CLI cho agent làm.
 - `complete_step(step, id, repoDir)`: kiểm tra kết quả của bước đã chuẩn bị.
+- `next_step(urlOrId, repoDir, ...)`: điều phối `implement → verify → repair tối đa một lần →
+  reverify → review`; giữ cài đặt từ lần gọi đầu và không đăng comment.
 - `prepare_review_run(id, repoDir?, allowDevData?)`: tạo thư mục và trả hướng dẫn dựng dữ liệu. Chỉ truyền `allowDevData: true` khi người dùng cho phép chỉnh dữ liệu dev dùng chung trong lượt này.
 - `build_review_package(id, repoDir?, runId?)`: tạo review local từ giải thích, báo cáo test, bằng chứng và diff.
 - `preview_review_post(urlOrId, runId, repoDir?)`: xem trước comment và danh sách đính kèm.
@@ -327,9 +331,9 @@ Lưu ý: tool mặc định lưu theo thư mục làm việc của MCP server. H
 
 ## 5. Prompt cookbook: Kiro via MCP
 
-Các MCP tool dưới đây thay thế một phần thao tác của CLI; không có MCP tool tên `run`. Dùng prompt
-riêng cho tác vụ nhỏ, hoặc dùng [prompt run đầy đủ](#prompt-run-đầy-đủ-cho-kiro) để Kiro điều phối
-chuỗi `get → implement → verify → repair (nếu FAIL) → review → preview`.
+Các MCP tool dưới đây thay thế một phần thao tác của CLI. Dùng prompt riêng cho tác vụ nhỏ, hoặc
+[prompt run đầy đủ](#prompt-run-đầy-đủ-cho-kiro) với `next_step` để Core điều phối chuỗi
+`implement → verify → repair (nếu FAIL) → review → preview`.
 
 ### `get` — lấy một work item
 
@@ -362,36 +366,29 @@ chuỗi `get → implement → verify → repair (nếu FAIL) → review → pre
 
 ### `structure` — tài liệu cấu trúc repo
 
-MCP server hiện **không có tool `structure`**. Có thể nhờ Kiro đọc repo và tạo/duy trì tài liệu bằng
-khả năng đọc/ghi file của Agent, nhưng việc đó không áp dụng sandbox giới hạn output như lệnh CLI.
-Nếu cần đúng hành vi và giới hạn quyền của tool, chạy `azdo-wi structure` từ terminal bằng Copilot
-CLI hoặc Claude Code.
+Gọi cùng phần chuẩn bị của CLI:
 
-Prompt để Kiro tạo bản tài liệu thủ công:
-
-> Phân tích repo hiện tại và tạo tài liệu kiến trúc, module, API, dữ liệu, cấu hình, test, dependency
-> cùng inventory file trong `docs/project-structure/`. Chỉ dựa trên source thực tế, dẫn chứng bằng
-> path/symbol, nêu rõ nội dung chưa xác minh. Không đọc hoặc đưa secret vào tài liệu; không sửa source.
-> Trước khi ghi file, liệt kê các file dự định tạo/thay đổi để tôi duyệt.
+> Gọi `prepare_step` với `step: structure` và `repoDir` là `<repo tuyệt đối>`; không cần `urlOrId`.
+> Có thể truyền `outputDir` để đổi thư mục mặc định. Làm đúng prompt trả về rồi gọi `complete_step`
+> với `id: 0`.
 
 ### `decompose` — đề xuất Task con từ work item
 
-MCP server **không có tool tạo child Task**. Kiro có thể lấy ticket bằng `get_work_item` rồi soạn
-`tasks.json`/`tasks.md` thủ công, nhưng thao tác tạo item thật chỉ thực hiện qua CLI
-`azdo-wi decompose ... --parent ... --create` sau khi plan đã được người dùng duyệt.
+> Gọi `prepare_step` với `step: decompose`, `urlOrId` là URL work item và `repoDir` là
+> `<repo tuyệt đối>`. Làm đúng prompt trả về rồi gọi `complete_step`.
 
-> Gọi `get_work_item` với URL `<URL work item>` và lưu vào `<repo>\.workitems`. Đọc yêu cầu,
-> attachment có thể đọc được và các trang trong `docs/project-structure/`. Đề xuất các Task độc lập
-> có acceptance criteria và dependencies rõ ràng; ghi bản nháp vào
-> `.workitems/<id>/decomposition/`. Đặt status là `Draft`. Không gọi API tạo hoặc sửa work item.
-> Nêu rõ attachment/ngữ cảnh nào không đọc được.
+`complete_step` kiểm tra `tasks.json`, `source-review.md`, dependencies và trạng thái `Draft`, rồi tạo
+`tasks.md`. Thao tác tạo Task thật (`azdo-wi decompose --parent ... --create`) vẫn phải chạy qua CLI
+sau khi người dùng đổi plan thành `Approved`; MCP cố ý không thực hiện thao tác Azure DevOps có quyền
+ghi này.
 
 ### `suggest-fix` — đề xuất hướng sửa
 
-> Gọi `get_work_item` cho `<URL work item>`, lưu vào `<repo>\.workitems`; đọc cấu trúc repo và code
-> liên quan. Viết đề xuất chỉ-đọc vào `.workitems/<id>/suggest-fix/suggestion.md`, gồm hiểu yêu cầu,
-> nguyên nhân có path:line, các bước sửa, rủi ro, lựa chọn khác, test plan và câu hỏi mở. Không sửa
-> source.
+> Gọi `prepare_step` với `step: suggest-fix`, `urlOrId` là `<URL work item>` và `repoDir` là
+> `<repo tuyệt đối>`. Làm đúng prompt chỉ-đọc rồi gọi `complete_step`.
+
+Tool dùng đúng structure-doc selection, attachment index và domain terms/flows của CLI. Agent chỉ được
+ghi vào `suggest-fix`; IDE không khóa quyền cứng, nên `complete_step` sẽ cảnh báo file khác bị sửa.
 
 ### `suggest-implement` / `suggest-revise` — lập và chỉnh plan
 
@@ -421,12 +418,13 @@ muốn bỏ qua plan). `complete_step` yêu cầu `summary.md` đã được vi�
 
 ### `verify` — xác minh bằng browser
 
-> Gọi `prepare_review_run` với work item id `<id>` và `repoDir` `<repo tuyệt đối>`.
-> Dùng browser MCP đã cấu hình để kiểm thử `<app URL>`; nếu cần khởi động app, chạy lệnh
-> `<startup command>`. Làm theo hướng dẫn dựng dữ liệu của tool. Chỉ sửa dữ liệu dùng chung khi tôi
-> cho phép rõ ràng trong lượt này (`allowDevData: true`). Lưu ảnh/video vào Evidence path được trả về
-> và ghi `test-report.md` với kết quả `PASS`, `FAIL` hoặc `BLOCKED` trung thực. Nếu không dựng lại
-> được trạng thái ban đầu hoặc thiếu quyền/công cụ, báo `BLOCKED`; không tuyên bố PASS.
+> Gọi `prepare_step` với `step: verify`, `urlOrId`, `repoDir`, `appUrl` và `startCommand` nếu có.
+> Làm đúng prompt trả về bằng browser MCP đã cấu hình. Xong gọi `complete_step`; báo lại Run ID và
+> kết quả `PASS`, `FAIL` hoặc `BLOCKED`.
+
+`prepare_step` tạo Run ID, Playwright config, test-report path và dùng đúng prompt của CLI. Agent
+IDE vẫn dùng browser MCP đã kết nối riêng trong IDE. Chỉ đặt `allowDevData: true` khi được phép rõ
+ràng trong lượt này.
 
 Report bắt đầu bằng đúng bốn dòng `Result: PASS|FAIL|BLOCKED`, `Summary: ...`, `Not tested: ...`,
 `Test data: ...`; nêu rõ kỳ vọng/thực tế, phản hồi API liên quan đã được làm sạch và kết quả cleanup.
@@ -434,22 +432,19 @@ Nếu browser test không chạy được, không tự điền PASS.
 
 ### `repair` — sửa sau khi verify FAIL
 
-MCP không có tool repair riêng; Kiro có thể sửa code trong workspace rồi bắt đầu một lượt verify mới:
+> Chỉ với run có `Result: FAIL`, gọi `prepare_step` với `step: repair`, `urlOrId`, `repoDir` và đúng
+> `runId`. Làm đúng prompt trả về, ghi `Repair: FIXED` hoặc `Repair: NO-CODE-CHANGE`, rồi gọi
+> `complete_step`.
 
-> Đọc `.workitems/<id>/runs/<run-id>/test-report.md` và summary. Chỉ sửa theo nguyên nhân của
-> `FAIL`; không xử lý `BLOCKED` bằng cách đoán hoặc tiếp tục thao tác có thể ghi dữ liệu. Chạy test
-> liên quan, ghi thay đổi vào `summary.md` và
-> `.workitems/<id>/runs/<run-id>/repair.md` (dòng đầu `Repair: FIXED` hoặc `Repair: NO-CODE-CHANGE`),
-> rồi gọi `prepare_review_run` để tạo Run ID mới và verify lại đúng một lần.
+Tool từ chối `PASS`, `BLOCKED` hoặc report thiếu kết quả. `next_step` chỉ gọi repair tối đa một lần.
 
 ### `walkthrough` — giải thích thay đổi code
 
-MCP không có tool walkthrough. Kiro có thể dùng workspace/git tools để tạo bản giải thích, nhưng đây
-không phải lệnh `azdo-wi walkthrough` và không được giới hạn quyền ghi như CLI.
+> Gọi `prepare_step` với `step: walkthrough`, `repoDir`, tùy chọn `urlOrId` và `baseRef` (mặc định
+> `HEAD`). Làm đúng prompt trả về rồi gọi `complete_step`.
 
-> Đọc diff của repo hiện tại so với `<base ref>` và work item `<id>` nếu có. Tạo walkthrough chỉ-đọc
-> trong `.workitems/<id>/walkthrough/walkthrough.md`: mục tiêu thay đổi, sơ đồ tổng quan, file và
-> symbol liên quan, hành vi trước/sau, ví dụ, test, rủi ro và thứ tự review. Không sửa source.
+Không truyền `urlOrId` khi giải thích diff không gắn work item: dùng `id: 0` khi complete và artifact
+nằm trong `.workitems/local/walkthrough/`.
 
 ### `terms`, `flows`, `usage` và `login`
 
@@ -457,6 +452,27 @@ Các lệnh này không có MCP tool tương ứng. `terms`/`flows` cần valida
 Copilot CLI, không đo credits Kiro; `login` mở Edge profile của CLI, không đăng nhập browser MCP của
 Kiro. Chạy CLI tương ứng nếu cần đúng chức năng. Kiro có thể đăng nhập riêng trong browser do Kiro
 Playwright MCP điều khiển.
+
+### `explore` → `spec` → `design` → `build`
+
+Bốn lệnh discovery giờ dùng cùng `prepare_step` + `complete_step` như CLI. State theo feature nằm dưới
+`.features/<feature>/host-steps/`, nên nhiều feature có thể chạy độc lập.
+
+> **Explore:** gọi `prepare_step` với `step: explore`, `repoDir` và `discoveryAppUrl`. Duyệt app
+> chỉ-đọc bằng browser MCP, ghi system map rồi gọi `complete_step` với `id: 0`.
+
+> **Spec:** gọi `prepare_step` với `step: spec`, `repoDir`, `idea` và tùy chọn `name`. Sau khi hoàn
+> tất requirement, gọi `complete_step` với `id: 0` và `feature` được prompt trả về. Tool ép spec về
+> `Status: Draft`.
+
+> **Design:** gọi `prepare_step` với `step: design`, `repoDir`, `feature`; có thể thêm
+> `discoveryAppUrl` và `figma`. Tạo `design.md` cùng `wireframe.html` rồi gọi `complete_step` với đúng
+> `feature`. Spec phải `Approved` trừ khi chủ repo cho phép `force`.
+
+> **Build:** gọi `prepare_step` với `step: build`, `repoDir`, `feature`. Implement đúng spec đã
+> duyệt, chạy test, tạo `summary.md` rồi gọi `complete_step` với đúng `feature`.
+
+Agent IDE vẫn chịu trách nhiệm browser/Figma; Kiro cần kết nối Playwright và Figma MCP riêng nếu dùng.
 
 ### `post` — chỉ đăng sau khi người dùng duyệt
 
@@ -468,36 +484,22 @@ người dùng đồng ý rõ ràng, mở tool rồi dùng prompt:
 
 ### Prompt `run` đầy đủ cho Kiro
 
-Prompt này để Kiro điều phối cả flow bằng các MCP tool cộng với khả năng sửa code, terminal và browser
-của Kiro Agent. Mở Kiro tại repo ứng dụng, điền URL/app/start command và giữ lại điểm dừng duyệt
-trước khi đăng:
+Mở Kiro tại repo ứng dụng, điền các giá trị và dùng đúng prompt này:
 
-> Thực hiện đầy đủ flow cho Azure DevOps work item `<URL>` trong repo hiện tại `<repo tuyệt đối>`.
+> Thực hiện đầy đủ flow cho Azure DevOps work item `<URL>` trong `<repo tuyệt đối>`. Gọi `next_step`
+> lần đầu với work item đó, `repoDir`, `appUrl: <URL app>`, `startCommand: <lệnh chạy app>`.
+> Làm đúng prompt của mỗi bước rồi gọi lại `next_step` với cùng work item và `repoDir`. Server giữ
+> `appUrl`, `startCommand` và các cài đặt từ lần gọi đầu. Không commit/push.
 >
-> **Implement:** gọi `prepare_step` với `step: implement`, `urlOrId` là URL trên và `repoDir` là repo
-> này (tool tự tải ticket và kiểm tra plan). Nếu tool báo plan chưa được duyệt, dừng và yêu cầu tôi
-> duyệt. Làm đúng hướng dẫn trả về, nêu rõ attachment không đọc được, rồi gọi `complete_step` và báo
-> mọi cảnh báo. Không commit/push.
->
-> **Verify:** với task có UI, gọi `prepare_review_run` cho `<id>` với `repoDir` là `<repo tuyệt đối>`.
-> Dùng browser MCP để kiểm tra `<app URL>`; khởi động app bằng `<startup command>` nếu cần. Làm
-> theo hướng dẫn dựng trạng thái dữ liệu của tool. Mặc định không thay đổi dữ liệu dùng chung; chỉ
-> đặt `allowDevData: true` nếu tôi cho phép rõ ràng. Lưu bằng chứng vào đúng Evidence path và tạo
-> `test-report.md` với kết quả thật. Nếu task backend-only và tôi cho phép bỏ browser test, ghi rõ
-> phần không test; nếu không rõ, hỏi tôi. Nếu điều kiện không thể kiểm chứng, kết quả là `BLOCKED`.
->
-> **Repair:** nếu và chỉ nếu kết quả là `FAIL`, tìm nguyên nhân, sửa code, cập nhật summary, tạo
-> Run ID mới bằng `prepare_review_run` và verify lại đúng một lần. Không tự repair `BLOCKED`.
->
-> **Review:** gọi `build_review_package` với đúng `repoDir` và Run ID cuối cùng. Sau đó gọi
-> `preview_review_post` cho đúng work item và Run ID. Trình bày kết quả, đường dẫn review/evidence,
-> test đã chạy và các rủi ro. Dừng để tôi kiểm tra. Không gọi `post_review_to_work_item`, không
-> đăng comment và không xóa file cho đến khi tôi xác nhận rõ ràng.
+> Dừng nếu plan là `Draft` hoặc tool yêu cầu tôi quyết định. Nếu một bước bị `BLOCKED`, không repair
+> bằng cách đoán và báo rõ nguyên nhân. Khi flow báo hoàn tất, gọi `preview_review_post` bằng đúng
+> Run ID, trình bày review/evidence và dừng để tôi duyệt. Không đăng comment hoặc xóa file.
 
-**Lưu ý:** đây là prompt điều phối, không phải lệnh `azdo-wi run` được thực thi bên trong MCP. MCP
-không tự điều khiển app, shell hoặc browser. Kết quả phụ thuộc vào quyền của Kiro Agent và MCP tools
-đã bật. Với Kiro cần cấu hình browser MCP riêng; `verify` của CLI hiện tự tạo cấu hình Playwright
-theo từng lượt cho Copilot/Claude CLI, nhưng không chuyển cấu hình đó tự động sang Kiro.
+Task backend-only đã được duyệt cho bỏ browser test: thêm `skipVerify: true` ở lần gọi đầu. Muốn dừng
+thay vì repair sau `FAIL`: thêm `noRepair: true`.
+
+`next_step` quyết định state transition bằng code của Core, nhưng agent IDE vẫn thực hiện
+code/shell/browser. Với Kiro cần cấu hình browser MCP riêng. Tool không đăng comment.
 
 ### Các lệnh CLI chưa có MCP tương đương trực tiếp
 
@@ -505,9 +507,12 @@ theo từng lượt cho Copilot/Claude CLI, nhưng không chuyển cấu hình �
 | --- | --- |
 | `get`, `mine` | Có tool tương ứng: `get_work_item`, `list_my_work_items`. |
 | `suggest-implement`, `suggest-revise`, `implement` | `prepare_step` + `complete_step`: cùng phần chuẩn bị, prompt và bước kiểm tra với CLI. Khác ở chỗ agent của IDE thực hiện nên không bị khóa quyền như CLI. |
-| `verify`, `repair`, `review`, `post` | Kiro phối hợp workspace tools và các MCP tool ở trên; không có một tool riêng cho mỗi lệnh. |
-| `run` | Dùng prompt đầy đủ ở trên; đây là chuỗi thao tác do Agent điều phối, không phải một MCP `run` tool. |
-| `structure`, `decompose`, `suggest-fix`, `walkthrough` | Chưa có tool MCP tương ứng; có thể yêu cầu Kiro làm bằng workspace tools, nhưng không tương đương CLI. |
+| `verify`, `repair` | `prepare_step` + `complete_step` dùng prompt và kiểm tra kết quả của CLI. |
+| `run`, `review` | `next_step` giữ state và dùng cùng policy implement/verify/repair/review với CLI. |
+| `post` | Có `post_review_to_work_item`; vẫn phải preview và được bạn duyệt trước. |
+| `structure`, `decompose`, `suggest-fix`, `walkthrough` | Có qua `prepare_step` + `complete_step`, dùng cùng prompt và validation với CLI. `decompose --create` vẫn chỉ dùng CLI. |
+| `structure --check` | Chưa có MCP tool; hiện dùng CLI để kiểm tra tài liệu lạc tham chiếu. |
+| `explore`, `spec`, `design`, `build` | Có qua `prepare_step` + `complete_step`, dùng `feature` và state riêng dưới `.features`. |
 | `terms`, `flows`, `usage`, `login` | Không có tool MCP tương ứng. Dùng CLI để validate terms/flows, xem usage Copilot hoặc đăng nhập Edge profile của CLI. |
 
 ## 6. Flow đầy đủ bằng CLI: get → implement → verify → review → post

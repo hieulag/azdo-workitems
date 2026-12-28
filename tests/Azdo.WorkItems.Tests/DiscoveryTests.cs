@@ -34,6 +34,24 @@ public class DiscoveryTests : IDisposable
     }
 
     [Fact]
+    public async Task SpecCompletion_ForcesDraft()
+    {
+        var p = new DiscoveryPaths(_repo, "export");
+        Directory.CreateDirectory(p.SystemDir);
+        Directory.CreateDirectory(p.FeatureDir);
+        File.WriteAllText(p.Flows, "flows");
+        File.WriteAllText(p.UiConventions, "ui");
+        File.WriteAllText(p.Idea, "Export reports");
+        var prepared = await Discovery.PrepareSpecAsync(
+            p, new DiscoveryOptions(_repo, "host"));
+        File.WriteAllText(p.Spec, "Status: Approved\n# spec");
+
+        await Discovery.CompleteSpecAsync(prepared);
+
+        Assert.Equal(DiscoveryPaths.DraftLine, File.ReadLines(p.Spec).First());
+    }
+
+    [Fact]
     public void McpConfig_AddsFigmaOnlyWhenRequested()
     {
         Assert.DoesNotContain("figma", BrowserSession.BuildMcpConfig("p.json", false));

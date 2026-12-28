@@ -8,11 +8,37 @@ public sealed record WalkthroughOptions(
     string? StructureDir = null,
     string BaseRef = "HEAD");
 
+public sealed record PreparedWalkthrough(string Walkthrough, string PromptPath);
+
 public static class ChangeWalkthroughWorkflow
 {
     private static readonly string[] Excluded = [":(exclude).workitems"];
 
     public static async Task<int> RunAsync(
+        WorkItemReference? reference, WalkthroughOptions options, CancellationToken ct = default)
+    {
+        var repo = Path.GetFullPath(options.RepoDir);
+        var workDir = Path.Combine(repo, ".workitems", reference?.Id.ToString() ?? "local");
+        var output = Path.Combine(workDir, "walkthrough");
+        var command = AgentRunner.BuildRestricted(
+            AgentRunner.ResolveAgent(options.Agent), Path.Combine(output, "prompt.md"),
+            output, options.Model, repo);
+        var prepared = await PrepareAsync(reference, options, ct);
+        if (prepared is null)
+            return 1;
+        var exitCode = await AgentRunner.RunAsync(command, repo, ct);
+        if (exitCode != 0)
+            return exitCode;
+        if (!Complete(prepared))
+        {
+            Console.Error.WriteLine("The agent finished but wrote no walkthrough. Check the agent output above.");
+            return 1;
+        }
+        Console.Error.WriteLine($"Change walkthrough: {prepared.Walkthrough}");
+        return 0;
+    }
+
+    public static async Task<PreparedWalkthrough?> PrepareAsync(
         WorkItemReference? reference, WalkthroughOptions options, CancellationToken ct = default)
     {
         var repo = Path.GetFullPath(options.RepoDir);
@@ -38,11 +64,9 @@ public static class ChangeWalkthroughWorkflow
         if (changed.Trim().Length == 0 && untracked.Count == 0)
         {
             Console.Error.WriteLine($"No changes compared with '{options.BaseRef}'; nothing to explain.");
-            return 1;
+            return null;
         }
 
-        var command = AgentRunner.BuildRestricted(
-            AgentRunner.ResolveAgent(options.Agent), promptPath, outputDir, options.Model, repo);
         var diff = await ReviewBuilder.GitAsync(repo, ["diff", options.BaseRef, "--", ".", .. Excluded], ct);
         Directory.CreateDirectory(outputDir);
         if (File.Exists(walkthrough))
@@ -72,17 +96,9 @@ public static class ChangeWalkthroughWorkflow
         await File.WriteAllTextAsync(promptPath, ChangeWalkthroughPrompt.Build(
             options.BaseRef, workItemMarkdown, reference?.Id.ToString(), changedPath, diffPath,
             untracked, structureDocs, walkthrough, options.Language), ct);
-
-        var exitCode = await AgentRunner.RunAsync(command, repo, ct);
-        if (exitCode != 0)
-            return exitCode;
-        if (!File.Exists(walkthrough))
-        {
-            Console.Error.WriteLine("The agent finished but wrote no walkthrough. Check the agent output above.");
-            return 1;
-        }
-
-        Console.Error.WriteLine($"Change walkthrough: {walkthrough}");
-        return 0;
+        return new(walkthrough, promptPath);
     }
+
+    public static bool Complete(PreparedWalkthrough prepared) =>
+        File.Exists(prepared.Walkthrough);
 }

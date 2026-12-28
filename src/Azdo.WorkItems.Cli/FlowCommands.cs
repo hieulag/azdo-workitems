@@ -209,17 +209,19 @@ internal static class FlowCommands
                 if (verifyCode != 0 && !noRepair)
                 {
                     var result = Workflow.ReadResult(paths);
-                    if (result == "FAIL")
+                    var action = RunFlowPolicy.AfterVerify(result, noRepair, repairAttempted: false);
+                    if (action == RunNextAction.Repair)
                     {
                         Console.Error.WriteLine("== repair == (verification FAILED; use --no-repair to skip)");
                         var failed = paths;
-                        if (await repair(failed) == 0 && Workflow.ReadRepairOutcome(failed) == "FIXED")
+                        if (await repair(failed) == 0 &&
+                            RunFlowPolicy.AfterRepair(Workflow.ReadRepairOutcome(failed)) == RunNextAction.Verify)
                         {
                             verifyCode = await verify("reverify");
                             paths = verification();
                         }
                     }
-                    else
+                    else if (action == RunNextAction.ReviewBlocked)
                     {
                         Console.Error.WriteLine($"Not repairing: verification result is {result ?? "missing"}, not FAIL.");
                     }

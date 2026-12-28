@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Azdo.WorkItems;
 
 public record DiscoveryOptions(
@@ -16,12 +18,13 @@ public static class Discovery
 {
     public static async Task<int> ExploreAsync(DiscoveryOptions o, CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(o.AppUrl))
-            throw new ArgumentException("--app-url is required to explore the running app.");
-        var p = new DiscoveryPaths(o.RepoDir);
-        Directory.CreateDirectory(p.Screens);
-        var prompt = DiscoveryPrompts.Explore(p, o.AppUrl, o.Scope, o.Language);
-        return await RunAgentAsync(p.SystemPrompts, "explore.md", prompt, o, browser: true, figma: false, ct);
+        var prepared = await PrepareExploreAsync(o, ct);
+        var code = await RunAgentAsync(prepared.PromptFile, o, prepared.Paths,
+            browser: true, figma: false, ct);
+        if (code == 0 && !CompleteExplore(prepared))
+            throw new InvalidOperationException(
+                $"The agent did not produce the system map files under {prepared.Paths.SystemDir}.");
+        return code;
     }
 
     public static async Task<DiscoveryPaths> WriteIdeaAsync(string idea, string? name, DiscoveryOptions o, CancellationToken ct = default)
@@ -35,34 +38,114 @@ public static class Discovery
 
     public static async Task<int> SpecAsync(DiscoveryPaths p, DiscoveryOptions o, CancellationToken ct = default)
     {
-        EnsureSystemMap(p);
-        if (!File.Exists(p.Idea))
-            throw new InvalidOperationException($"{p.Idea} not found. Run 'azdo-wi spec \"<idea>\"' first.");
-        var idea = await File.ReadAllTextAsync(p.Idea, ct);
-        var prompt = DiscoveryPrompts.Spec(p, idea, o.Language);
-        return await RunAgentAsync(p.PromptsDir, "spec.md", prompt, o, browser: false, figma: false, ct);
+        var prepared = await PrepareSpecAsync(p, o, ct);
+        var code = await RunAgentAsync(prepared.PromptFile, o, p, browser: false, figma: false, ct);
+        if (code == 0)
+            await CompleteSpecAsync(prepared, ct);
+        return code;
     }
 
     public static async Task<int> DesignAsync(DiscoveryPaths p, DiscoveryOptions o, CancellationToken ct = default)
     {
-        EnsureSystemMap(p);
-        EnsureSpec(p, o.Force);
-        Directory.CreateDirectory(p.DesignDir);
-        var prompt = DiscoveryPrompts.Design(p, o.AppUrl, o.Figma, o.Language);
-        return await RunAgentAsync(p.PromptsDir, "design.md", prompt, o, browser: true, figma: !string.IsNullOrWhiteSpace(o.Figma), ct);
+        var prepared = await PrepareDesignAsync(p, o, ct);
+        var code = await RunAgentAsync(prepared.PromptFile, o, p, browser: true,
+            figma: !string.IsNullOrWhiteSpace(o.Figma), ct);
+        if (code == 0)
+            CompleteDesign(prepared);
+        return code;
     }
 
     public static async Task<int> BuildAsync(DiscoveryPaths p, DiscoveryOptions o, CancellationToken ct = default)
     {
-        EnsureSystemMap(p);
-        if (!o.Force && !DiscoveryPaths.IsApproved(p.Spec))
-        {
-            throw new InvalidOperationException(
-                $"{p.Spec} is not approved. Review it, change the first line to '{DiscoveryPaths.ApprovedLine}', or pass --force.");
-        }
+        var prepared = await PrepareBuildAsync(p, o, ct);
+        var code = await RunAgentAsync(prepared.PromptFile, o, p, browser: false, figma: false, ct);
+        if (code == 0)
+            CompleteBuild(prepared);
+        return code;
+    }
 
-        var prompt = DiscoveryPrompts.Build(p, o.Language);
-        return await RunAgentAsync(p.PromptsDir, "build.md", prompt, o, browser: false, figma: false, ct);
+    public static async Task<PreparedDiscovery> PrepareExploreAsync(
+        DiscoveryOptions o, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(o.AppUrl))
+            throw new ArgumentException("--app-url is required to explore the running app.");
+        var paths = new DiscoveryPaths(Path.GetFullPath(o.RepoDir));
+        Directory.CreateDirectory(paths.Screens);
+        var promptFile = Path.Combine(paths.SystemPrompts, "explore.md");
+        Directory.CreateDirectory(paths.SystemPrompts);
+        await File.WriteAllTextAsync(promptFile,
+            DiscoveryPrompts.Explore(paths, o.AppUrl, o.Scope, o.Language), ct);
+        await PrepareBrowserConfigAsync(paths.SystemPrompts, paths.RepoDir, o, includeFigma: false, ct);
+        return new("explore", paths, promptFile, "");
+    }
+
+    public static async Task<PreparedDiscovery> PrepareSpecAsync(
+        DiscoveryPaths paths, DiscoveryOptions o, CancellationToken ct = default)
+    {
+        EnsureSystemMap(paths);
+        if (!File.Exists(paths.Idea))
+            throw new InvalidOperationException($"{paths.Idea} not found. Run 'azdo-wi spec \"<idea>\"' first.");
+        var promptFile = Path.Combine(paths.PromptsDir, "spec.md");
+        Directory.CreateDirectory(paths.PromptsDir);
+        var idea = await File.ReadAllTextAsync(paths.Idea, ct);
+        await File.WriteAllTextAsync(promptFile, DiscoveryPrompts.Spec(paths, idea, o.Language), ct);
+        return new("spec", paths, promptFile, ImplementationPlan.Fingerprint(paths.Spec));
+    }
+
+    public static async Task<PreparedDiscovery> PrepareDesignAsync(
+        DiscoveryPaths paths, DiscoveryOptions o, CancellationToken ct = default)
+    {
+        EnsureSystemMap(paths);
+        EnsureSpec(paths, o.Force);
+        Directory.CreateDirectory(paths.DesignDir);
+        Directory.CreateDirectory(paths.PromptsDir);
+        var promptFile = Path.Combine(paths.PromptsDir, "design.md");
+        await File.WriteAllTextAsync(
+            promptFile, DiscoveryPrompts.Design(paths, o.AppUrl, o.Figma, o.Language), ct);
+        await PrepareBrowserConfigAsync(paths.PromptsDir, paths.RepoDir, o,
+            !string.IsNullOrWhiteSpace(o.Figma), ct);
+        return new("design", paths, promptFile, ImplementationPlan.Fingerprint(paths.Design));
+    }
+
+    public static async Task<PreparedDiscovery> PrepareBuildAsync(
+        DiscoveryPaths paths, DiscoveryOptions o, CancellationToken ct = default)
+    {
+        EnsureSystemMap(paths);
+        if (!o.Force && !DiscoveryPaths.IsApproved(paths.Spec))
+            throw new InvalidOperationException(
+                $"{paths.Spec} is not approved. Review it, change the first line to '{DiscoveryPaths.ApprovedLine}', or pass --force.");
+        var promptFile = Path.Combine(paths.PromptsDir, "build.md");
+        Directory.CreateDirectory(paths.PromptsDir);
+        await File.WriteAllTextAsync(promptFile, DiscoveryPrompts.Build(paths, o.Language), ct);
+        return new("build", paths, promptFile, ImplementationPlan.Fingerprint(paths.Summary));
+    }
+
+    public static bool CompleteExplore(PreparedDiscovery prepared) =>
+        File.Exists(prepared.Paths.Flows) && File.Exists(prepared.Paths.UiConventions) &&
+        File.Exists(prepared.Paths.CodeMap);
+
+    public static async Task CompleteSpecAsync(PreparedDiscovery prepared, CancellationToken ct = default)
+    {
+        if (!File.Exists(prepared.Paths.Spec) ||
+            ImplementationPlan.Fingerprint(prepared.Paths.Spec) == prepared.Before)
+            throw new InvalidOperationException($"Spec was not written or changed: {prepared.Paths.Spec}.");
+        await ImplementationPlan.ForceDraftAsync(prepared.Paths.Spec, ct);
+    }
+
+    public static void CompleteDesign(PreparedDiscovery prepared)
+    {
+        if (!File.Exists(prepared.Paths.Design) ||
+            ImplementationPlan.Fingerprint(prepared.Paths.Design) == prepared.Before ||
+            !File.Exists(prepared.Paths.Wireframe))
+            throw new InvalidOperationException(
+                $"Design requires both {prepared.Paths.Design} and {prepared.Paths.Wireframe}.");
+    }
+
+    public static void CompleteBuild(PreparedDiscovery prepared)
+    {
+        if (!File.Exists(prepared.Paths.Summary) ||
+            ImplementationPlan.Fingerprint(prepared.Paths.Summary) == prepared.Before)
+            throw new InvalidOperationException($"Build summary was not written or changed: {prepared.Paths.Summary}.");
     }
 
     private static void EnsureSystemMap(DiscoveryPaths p)
@@ -82,27 +165,61 @@ public static class Discovery
         }
     }
 
-    private static async Task<int> RunAgentAsync(string promptsDir, string promptName, string prompt,
-        DiscoveryOptions o, bool browser, bool figma, CancellationToken ct)
+    private static async Task<int> RunAgentAsync(string promptFile, DiscoveryOptions o,
+        DiscoveryPaths paths, bool browser, bool figma, CancellationToken ct)
     {
-        Directory.CreateDirectory(promptsDir);
-        var promptFile = Path.Combine(promptsDir, promptName);
-        await File.WriteAllTextAsync(promptFile, prompt, ct);
         var agent = AgentRunner.ResolveAgent(o.Agent);
         string? mcpConfig = null;
         if (browser)
-        {
-            Directory.CreateDirectory(BrowserSession.ProfileDir);
-            var output = Path.Combine(promptsDir, "playwright-output");
-            Directory.CreateDirectory(output);
-            var playwrightConfig = Path.Combine(promptsDir, "playwright.config.json");
-            mcpConfig = Path.Combine(promptsDir, "mcp.json");
-            await File.WriteAllTextAsync(playwrightConfig, BrowserSession.BuildPlaywrightConfig(output, null, o.Headless), ct);
-            await File.WriteAllTextAsync(mcpConfig, BrowserSession.BuildMcpConfig(
-                playwrightConfig, agent.Equals("copilot", StringComparison.OrdinalIgnoreCase), figma), ct);
-        }
+            mcpConfig = await PrepareBrowserConfigAsync(
+                Path.GetDirectoryName(promptFile)!, paths.RepoDir, o, figma, ct, agent);
 
         var command = AgentRunner.Build(agent, promptFile, mcpConfig, o.Model, null);
         return await AgentRunner.RunAsync(command, o.RepoDir, ct);
     }
+
+    private static async Task<string> PrepareBrowserConfigAsync(
+        string promptsDir, string repoDir, DiscoveryOptions o, bool includeFigma, CancellationToken ct,
+        string agent = "copilot")
+    {
+        Directory.CreateDirectory(BrowserSession.ProfileDir);
+        var output = Path.Combine(promptsDir, "playwright-output");
+        Directory.CreateDirectory(output);
+        var playwrightConfig = Path.Combine(promptsDir, "playwright.config.json");
+        var mcpConfig = Path.Combine(promptsDir, "mcp.json");
+        await File.WriteAllTextAsync(
+            playwrightConfig, BrowserSession.BuildPlaywrightConfig(output, null, o.Headless), ct);
+        await File.WriteAllTextAsync(mcpConfig, BrowserSession.BuildMcpConfig(
+            playwrightConfig, agent.Equals("copilot", StringComparison.OrdinalIgnoreCase),
+            includeFigma), ct);
+        return mcpConfig;
+    }
+}
+
+public sealed class PreparedDiscovery
+{
+    public PreparedDiscovery() { }
+
+    public PreparedDiscovery(
+        string step, string repoDir, string? slug, string promptFile, string before)
+    {
+        Step = step;
+        RepoDir = repoDir;
+        Slug = slug;
+        PromptFile = promptFile;
+        Before = before;
+    }
+
+    public PreparedDiscovery(
+        string step, DiscoveryPaths paths, string promptFile, string before)
+        : this(step, paths.RepoDir, paths.Slug, promptFile, before) { }
+
+    public string Step { get; init; } = "";
+    public string RepoDir { get; init; } = "";
+    public string? Slug { get; init; }
+    public string PromptFile { get; init; } = "";
+    public string Before { get; init; } = "";
+
+    [JsonIgnore]
+    public DiscoveryPaths Paths => new(RepoDir, Slug);
 }

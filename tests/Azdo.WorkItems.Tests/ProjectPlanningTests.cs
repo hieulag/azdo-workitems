@@ -158,6 +158,36 @@ public sealed class ProjectPlanningTests : IDisposable
     }
 
     [Fact]
+    public async Task PreparedDecomposition_ValidatesAndWritesDraftReadme()
+    {
+        Directory.CreateDirectory(_root);
+        var paths = new DecompositionPaths(_root, 7);
+        Directory.CreateDirectory(paths.Directory);
+        File.WriteAllText(paths.Plan, JsonSerializer.Serialize(new DecompositionPlan(7, "Draft",
+        [
+            new DecomposedTask("T1", "Task", "Description", ["Done"], [], ["src/a.cs"]),
+        ])));
+        File.WriteAllText(paths.SourceReview, "# Review\ncovered");
+
+        var plan = await WorkItemDecompositionWorkflow.CompletePlanAsync(
+            new PreparedDecomposition(paths, 7));
+
+        Assert.Equal("Draft", plan.Status);
+        Assert.Contains("T1", File.ReadAllText(paths.Readme));
+    }
+
+    [Fact]
+    public void PreparedSuggestion_OnlyCompletesAfterSuggestionChanges()
+    {
+        Directory.CreateDirectory(_root);
+        var path = Path.Combine(_root, "suggestion.md");
+        var prepared = new PreparedSuggestion(path, "prompt.md", "");
+        Assert.False(SuggestFixWorkflow.Complete(prepared));
+        File.WriteAllText(path, "analysis");
+        Assert.True(SuggestFixWorkflow.Complete(prepared));
+    }
+
+    [Fact]
     public async Task LinkPredecessor_IsIdempotentWhenRelationAlreadyExists()
     {
         var linked = false;

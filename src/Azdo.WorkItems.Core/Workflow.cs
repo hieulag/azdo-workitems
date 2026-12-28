@@ -66,6 +66,18 @@ public static class Workflow
 
     public static async Task<int> VerifyAsync(int id, WorkflowOptions o, CancellationToken ct = default)
     {
+        var prepared = await PrepareVerifyAsync(id, o, ct);
+        var command = AgentRunner.Build(AgentRunner.ResolveAgent(o.Agent), prepared.PromptFile,
+            prepared.McpConfigFile, o.Model, o.UsageOutputFile);
+        var exitCode = await AgentRunner.RunAsync(command, o.RepoDir, ct);
+        if (exitCode != 0)
+            return exitCode;
+        return CompleteVerify(prepared.Run) ? 0 : 1;
+    }
+
+    public static async Task<PreparedVerification> PrepareVerifyAsync(
+        int id, WorkflowOptions o, CancellationToken ct = default)
+    {
         var paths = new WorkspacePaths(o.RepoDir, id);
         EnsureExported(paths);
         if (string.IsNullOrWhiteSpace(o.AppUrl))
@@ -82,22 +94,23 @@ public static class Workflow
         Directory.CreateDirectory(paths.PromptsDir);
         await File.WriteAllTextAsync(playwrightConfig, BrowserSession.BuildPlaywrightConfig(paths, o.Mode, o.Headless), ct);
         await File.WriteAllTextAsync(mcpConfig,
-            BrowserSession.BuildMcpConfig(playwrightConfig, agent.Equals("copilot", StringComparison.OrdinalIgnoreCase)), ct);
+            BrowserSession.BuildMcpConfig(playwrightConfig,
+                agent.Equals("copilot", StringComparison.OrdinalIgnoreCase)), ct);
 
         var promptFile = WritePrompt(paths, "verify.md",
             PromptBuilder.Verify(paths, o.AppUrl, o.StartCommand, o.Mode, o.Language, o.AllowDevData, o.PlanFile));
-        var command = AgentRunner.Build(agent, promptFile, mcpConfig, o.Model, o.UsageOutputFile);
-        var exitCode = await AgentRunner.RunAsync(command, o.RepoDir, ct);
-        if (exitCode != 0)
-            return exitCode;
+        return new(paths, promptFile, mcpConfig);
+    }
 
-        var result = File.Exists(paths.TestReport) ? File.ReadLines(paths.TestReport).FirstOrDefault()?.Trim() : null;
+    public static bool CompleteVerify(WorkspacePaths run)
+    {
+        var result = File.Exists(run.TestReport) ? File.ReadLines(run.TestReport).FirstOrDefault()?.Trim() : null;
         if (result == "Result: PASS")
-            return 0;
+            return true;
         Console.Error.WriteLine(result is "Result: FAIL" or "Result: BLOCKED"
-            ? $"Verification {result[8..]}. See: {paths.TestReport}"
-            : $"Verification did not produce a test report with a valid Result line: {paths.TestReport}");
-        return 1;
+            ? $"Verification {result[8..]}. See: {run.TestReport}"
+            : $"Verification did not produce a test report with a valid Result line: {run.TestReport}");
+        return false;
     }
 
     // Returns PASS, FAIL or BLOCKED from the first line of the run's test report, or null when it is missing or invalid.
@@ -117,6 +130,15 @@ public static class Workflow
     // Only a FAIL is repaired: a BLOCKED run has an environment or access cause that a new agent run would not remove.
     public static async Task<int> RepairAsync(int id, WorkflowOptions o, CancellationToken ct = default)
     {
+        var prepared = await PrepareRepairAsync(id, o, ct);
+        var command = AgentRunner.Build(AgentRunner.ResolveAgent(o.Agent), prepared.PromptFile,
+            null, o.Model, o.UsageOutputFile);
+        return await AgentRunner.RunAsync(command, o.RepoDir, ct);
+    }
+
+    public static async Task<PreparedRepair> PrepareRepairAsync(
+        int id, WorkflowOptions o, CancellationToken ct = default)
+    {
         var paths = new WorkspacePaths(o.RepoDir, id);
         EnsureExported(paths);
         var run = paths.ResolveRun(o.RunId, required: true);
@@ -131,8 +153,7 @@ public static class Workflow
         if (File.Exists(run.Repair))
             File.Delete(run.Repair);
         var promptFile = WritePrompt(run, "repair.md", PromptBuilder.Repair(run, o.Language, o.PlanFile));
-        var command = AgentRunner.Build(AgentRunner.ResolveAgent(o.Agent), promptFile, null, o.Model, o.UsageOutputFile);
-        return await AgentRunner.RunAsync(command, o.RepoDir, ct);
+        return new(run, promptFile);
     }
 
     public static Task<string> ReviewAsync(int id, WorkflowOptions o, CancellationToken ct = default) =>
@@ -180,3 +201,6 @@ public static class Workflow
         return path;
     }
 }
+
+public sealed record PreparedVerification(WorkspacePaths Run, string PromptFile, string McpConfigFile);
+public sealed record PreparedRepair(WorkspacePaths Run, string PromptFile);

@@ -7,16 +7,41 @@ public sealed record StructureOptions(
     string? Model = null,
     bool Force = false);
 
+public sealed record PreparedStructure(string Output, string PromptPath, string[] Before);
+
 public static class ProjectStructureWorkflow
 {
     public static async Task<int> RunAsync(StructureOptions options, CancellationToken ct = default)
     {
         var repo = Path.GetFullPath(options.RepoDir);
+        var output = Path.GetFullPath(Path.Combine(
+            repo, options.OutputDir ?? Path.Combine("docs", "project-structure")));
+        var prompt = Path.Combine(repo, ".workitems", "structure", "prompt.md");
+        var command = AgentRunner.BuildRestricted(
+            AgentRunner.ResolveAgent(options.Agent), prompt, output,
+            options.Model, repo);
+        var prepared = await PrepareAsync(options, ct);
+        var exitCode = await AgentRunner.RunAsync(command, repo, ct);
+        if (exitCode == 0 && !Complete(prepared))
+        {
+            Console.Error.WriteLine(
+                "The agent finished but changed no structure docs (they are still empty templates). " +
+                "Check the agent output above, e.g. tool names or permissions.");
+            return 1;
+        }
+        if (exitCode == 0)
+            Console.Error.WriteLine(
+                $"Project structure docs: {prepared.Output} ({ProjectStructure.Scan(repo, excludedDirectory: Path.GetRelativePath(repo, prepared.Output)).Files.Count} files inventoried).");
+        return exitCode;
+    }
+
+    public static async Task<PreparedStructure> PrepareAsync(
+        StructureOptions options, CancellationToken ct = default)
+    {
+        var repo = Path.GetFullPath(options.RepoDir);
         var output = Path.GetFullPath(Path.Combine(repo, options.OutputDir ?? Path.Combine("docs", "project-structure")));
         EnsureInsideRepo(repo, output);
         var promptPath = Path.Combine(repo, ".workitems", "structure", "prompt.md");
-        var command = AgentRunner.BuildRestricted(
-            AgentRunner.ResolveAgent(options.Agent), promptPath, output, options.Model, repo);
         var indexPath = Path.Combine(output, "README.md");
         var knownFiles = new[]
         {
@@ -63,20 +88,11 @@ public static class ProjectStructureWorkflow
         Directory.CreateDirectory(Path.GetDirectoryName(promptPath)!);
         await File.WriteAllTextAsync(promptPath,
             ProjectStructurePrompt.Build(repo, output, inventory), ct);
-        var before = Snapshot(output);
-        var exitCode = await AgentRunner.RunAsync(command, repo, ct);
-        if (exitCode == 0 && Snapshot(output).SequenceEqual(before))
-        {
-            Console.Error.WriteLine(
-                "The agent finished but changed no structure docs (they are still empty templates). " +
-                "Check the agent output above, e.g. tool names or permissions.");
-            return 1;
-        }
-
-        if (exitCode == 0)
-            Console.Error.WriteLine($"Project structure docs: {output} ({inventory.Files.Count} files inventoried).");
-        return exitCode;
+        return new(output, promptPath, Snapshot(output));
     }
+
+    public static bool Complete(PreparedStructure prepared) =>
+        !Snapshot(prepared.Output).SequenceEqual(prepared.Before);
 
     private static string[] Snapshot(string output) =>
         Directory.EnumerateFiles(output, "*.md", SearchOption.AllDirectories)

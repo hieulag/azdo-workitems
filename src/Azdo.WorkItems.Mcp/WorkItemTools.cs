@@ -89,27 +89,54 @@ public class WorkItemTools
     [McpServerTool(Name = "prepare_step", Destructive = false)]
     [Description(
         "Start a CLI step to be carried out by you, the host agent: does the same preparation as azdo-wi and returns "
-        + "the instructions to follow. Steps: suggest-implement (write an implementation plan), suggest-revise (revise it "
-        + "from the user's edits and notes), implement (change the code, following the approved plan if there is one). "
+        + "the instructions to follow. Steps: suggest-implement, suggest-revise, implement, verify, repair, "
+        + "structure, suggest-fix, decompose, walkthrough, explore, spec, design and build. "
+        + "Use next_step for the complete implement/verify/repair/review policy. "
         + "Call complete_step when you have finished the instructions.")]
     public static async Task<string> PrepareStep(
-        [Description("suggest-implement, suggest-revise or implement.")] string step,
-        [Description("Work item URL or numeric id.")] string urlOrId,
+        [Description("CLI step name.")] string step,
         [Description("Absolute path of the application repository.")] string repoDir,
+        [Description("Work item URL or numeric id. Omit for structure or work-item-free walkthrough.")] string? urlOrId = null,
         [Description("Language of the written documents.")] string language = "Vietnamese",
         [Description("suggest-revise: the user's requested change.")] string? note = null,
+        [Description("Optional organization URL override for numeric work item IDs.")] string? orgUrl = null,
         [Description("suggest-implement: replace an existing plan, only when the user asks.")] bool force = false,
         [Description("suggest-revise and implement: fetch the work item again.")] bool refresh = false,
         [Description("implement: ignore the implementation plan, only when the user asks.")] bool noPlan = false,
         [Description("Plan steps: folder of project structure docs. Defaults to docs/project-structure.")] string? structureDir = null,
         [Description("Plan steps: list every structure doc instead of the relevant ones.")] bool allDocs = false,
+        [Description("verify: application URL.")] string? appUrl = null,
+        [Description("verify: exact command that starts the application.")] string? startCommand = null,
+        [Description("verify: evidence mode (Both, Screenshot or Video).")] EvidenceMode mode = EvidenceMode.Both,
+        [Description("verify: run the browser without a visible window.")] bool headless = false,
+        [Description("verify: explicit permission for scoped shared development-data writes.")] bool allowDevData = false,
+        [Description("verify/repair: use a specific verification Run ID; verify creates one when omitted.")] string? runId = null,
+        [Description("structure: output folder inside the repository.")] string? outputDir = null,
+        [Description("walkthrough: base git ref. Defaults to HEAD.")] string baseRef = "HEAD",
+        [Description("spec: raw feature idea, or a file path is resolved by the caller.")] string? idea = null,
+        [Description("spec: optional feature folder name; otherwise derived from the idea.")] string? name = null,
+        [Description("spec/design/build: feature folder name under .features.")] string? feature = null,
+        [Description("explore/design: optional application URL. Required by explore.")] string? discoveryAppUrl = null,
+        [Description("explore: module or scope to map.")] string? scope = null,
+        [Description("design: optional Figma/Figma Make URL.")] string? figma = null,
+        [Description("explore/design: run the browser without a visible window.")] bool discoveryHeadless = false,
         CancellationToken ct = default)
     {
         try
         {
             var options = new PlanOptions(repoDir, Language: language, StructureDir: structureDir,
-                Force: force, Refresh: refresh, Note: note, AllDocs: allDocs);
-            return await HostSteps.PrepareAsync(step, WorkItemReference.Parse(urlOrId), options, noPlan, ct);
+                Force: force, Refresh: refresh, Note: note, AllDocs: allDocs, OrgOverride: orgUrl);
+            var flow = new WorkflowOptions(
+                repoDir, "host", Language: language, AppUrl: appUrl, StartCommand: startCommand,
+                Mode: mode, Headless: headless, RunId: runId, AllowDevData: allowDevData);
+            WorkItemReference? reference = string.IsNullOrWhiteSpace(urlOrId)
+                ? null
+                : WorkItemReference.Parse(urlOrId);
+            return await HostSteps.PrepareAsync(
+                step, reference, options, noPlan, flow,
+                new HostProjectOptions(
+                    outputDir, baseRef, idea, name, feature, discoveryAppUrl, scope, figma,
+                    discoveryHeadless), ct);
         }
         catch (Exception ex) when (IsExpected(ex))
         {
@@ -123,13 +150,49 @@ public class WorkItemTools
         + "and reports changes outside the allowed scope. Show any warning to the user.")]
     public static async Task<string> CompleteStep(
         [Description("The step passed to prepare_step.")] string step,
-        [Description("Numeric work item id.")] int id,
         [Description("The repoDir passed to prepare_step.")] string repoDir,
+        [Description("Numeric work item id, or 0 for project/discovery steps.")] int id = 0,
+        [Description("Feature folder name for spec, design or build. Returned in the prepare prompt.")] string? feature = null,
         CancellationToken ct = default)
     {
         try
         {
-            return await HostSteps.CompleteAsync(step, id, repoDir, ct);
+            return await HostSteps.CompleteAsync(step, id, repoDir, feature, ct);
+        }
+        catch (Exception ex) when (IsExpected(ex))
+        {
+            throw new McpException(ex.Message);
+        }
+    }
+
+    [McpServerTool(Name = "next_step", Destructive = false)]
+    [Description(
+        "Run the whole host-agent flow one step at a time. First call starts implement; later calls validate the "
+        + "previous step and return the next prompt. The policy is implement -> verify -> at most one repair on "
+        + "FAIL -> reverify -> local review. BLOCKED is not repaired and nothing is posted to Azure DevOps.")]
+    public static async Task<string> NextStep(
+        [Description("Work item URL or numeric id.")] string urlOrId,
+        [Description("Absolute path of the application repository.")] string repoDir,
+        [Description("Language of the written documents.")] string language = "Vietnamese",
+        [Description("Application URL. Required when verification is reached.")] string? appUrl = null,
+        [Description("Exact command to start the application.")] string? startCommand = null,
+        [Description("Evidence mode (Both, Screenshot or Video).")] EvidenceMode mode = EvidenceMode.Both,
+        [Description("Run the browser without a visible window.")] bool headless = false,
+        [Description("Explicitly permit scoped writes to shared development data.")] bool allowDevData = false,
+        [Description("Ignore an implementation plan only when the user explicitly asks.")] bool noPlan = false,
+        [Description("Refresh the work item before implementing.")] bool refresh = false,
+        [Description("Backend-only work: skip browser verification.")] bool skipVerify = false,
+        [Description("Stop after a failed verification instead of repairing once.")] bool noRepair = false,
+        [Description("Optional organization URL override for numeric work item IDs.")] string? orgUrl = null,
+        CancellationToken ct = default)
+    {
+        try
+        {
+            return await HostFlow.NextAsync(
+                WorkItemReference.Parse(urlOrId),
+                new HostRunOptions(repoDir, Language: language, AppUrl: appUrl, StartCommand: startCommand, Mode: mode,
+                    Headless: headless, AllowDevData: allowDevData, NoPlan: noPlan, Refresh: refresh,
+                    SkipVerify: skipVerify, NoRepair: noRepair, OrgOverride: orgUrl), ct);
         }
         catch (Exception ex) when (IsExpected(ex))
         {

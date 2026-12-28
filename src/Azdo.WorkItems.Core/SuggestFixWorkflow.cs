@@ -10,9 +10,32 @@ public sealed record SuggestFixOptions(
     bool Force = false,
     bool AllDocs = false);
 
+public sealed record PreparedSuggestion(string Suggestion, string PromptPath, string Before);
+
 public static class SuggestFixWorkflow
 {
     public static async Task<int> RunAsync(
+        WorkItemReference reference, SuggestFixOptions options, CancellationToken ct = default)
+    {
+        var repo = Path.GetFullPath(options.RepoDir);
+        var output = Path.Combine(repo, ".workitems", reference.Id.ToString(), "suggest-fix");
+        var prompt = Path.Combine(output, "prompt.md");
+        var command = AgentRunner.BuildRestricted(
+            AgentRunner.ResolveAgent(options.Agent), prompt, output, options.Model, repo);
+        var prepared = await PrepareAsync(reference, options, ct);
+        var exitCode = await AgentRunner.RunAsync(command, repo, ct);
+        if (exitCode != 0)
+            return exitCode;
+        if (!Complete(prepared))
+        {
+            Console.Error.WriteLine("The agent finished but wrote no suggestion. Check the agent output above.");
+            return 1;
+        }
+        Console.Error.WriteLine($"Fix suggestion: {prepared.Suggestion}");
+        return 0;
+    }
+
+    public static async Task<PreparedSuggestion> PrepareAsync(
         WorkItemReference reference, SuggestFixOptions options, CancellationToken ct = default)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(reference.Id);
@@ -30,8 +53,6 @@ public static class SuggestFixWorkflow
             if (Directory.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
                 throw new InvalidOperationException($"Suggest-fix paths cannot contain symbolic links: {path}");
 
-        var command = AgentRunner.BuildRestricted(
-            AgentRunner.ResolveAgent(options.Agent), promptPath, outputDir, options.Model, repo);
         var client = AzdoClientFactory.Create(reference.OrgUrl, options.OrgOverride);
         Directory.CreateDirectory(outputDir);
         var exported = await new WorkItemExporter(client).ExportAsync(reference.Id, Path.Combine(repo, ".workitems"), ct);
@@ -57,17 +78,10 @@ public static class SuggestFixWorkflow
         await File.WriteAllTextAsync(promptPath,
             SuggestFixPrompt.Build(reference.Id, exported.MarkdownPath, attachmentsPath, structureDocs, suggestion, options.Language), ct);
 
-        var before = File.Exists(suggestion) ? File.GetLastWriteTimeUtc(suggestion) : (DateTime?)null;
-        var exitCode = await AgentRunner.RunAsync(command, repo, ct);
-        if (exitCode != 0)
-            return exitCode;
-        if (!File.Exists(suggestion) || File.GetLastWriteTimeUtc(suggestion) == before)
-        {
-            Console.Error.WriteLine("The agent finished but wrote no suggestion. Check the agent output above.");
-            return 1;
-        }
-
-        Console.Error.WriteLine($"Fix suggestion: {suggestion}");
-        return 0;
+        return new(suggestion, promptPath, ImplementationPlan.Fingerprint(suggestion));
     }
+
+    public static bool Complete(PreparedSuggestion prepared) =>
+        File.Exists(prepared.Suggestion) &&
+        ImplementationPlan.Fingerprint(prepared.Suggestion) != prepared.Before;
 }
