@@ -22,7 +22,7 @@ public static class HostSteps
 
     private sealed record State(
         string Before, string? PlanFile, Dictionary<string, string>? Sources, string? RunId = null,
-        string? Payload = null);
+        string? Payload = null, string? AllowedPrefix = null);
 
     public static async Task<string> PrepareAsync(
         string step, WorkItemReference? reference, PlanOptions options, bool noPlan = false,
@@ -66,14 +66,26 @@ public static class HostSteps
                 };
             }
             promptFile = prepared.PromptFile;
-            state = new("", null, null, Payload: JsonSerializer.Serialize(prepared));
+            if (step is Explore or Design)
+                await AppendBrowserSetupAsync(
+                    promptFile, Path.Combine(Path.GetDirectoryName(promptFile)!, "mcp.json"),
+                    step == Design && !string.IsNullOrWhiteSpace(projectOptions?.Figma), ct);
+            state = new("", null, await SnapshotAsync(repo, ct),
+                Payload: JsonSerializer.Serialize(prepared),
+                AllowedPrefix: step == Explore
+                    ? RelativePrefix(repo, paths.SystemDir)
+                    : step is Spec or Design
+                        ? RelativePrefix(repo, paths.FeatureDir)
+                        : null);
         }
         else if (step == Structure)
         {
             var prepared = await ProjectStructureWorkflow.PrepareAsync(
                 new StructureOptions(repo, projectOptions?.OutputDir, "host", Force: options.Force), ct);
             promptFile = prepared.PromptPath;
-            state = new("", null, null, Payload: JsonSerializer.Serialize(prepared));
+            state = new("", null, await SnapshotAsync(repo, ct),
+                Payload: JsonSerializer.Serialize(prepared),
+                AllowedPrefix: RelativePrefix(repo, prepared.Output));
         }
         else if (step is SuggestFix or Decompose or Walkthrough)
         {
@@ -86,7 +98,9 @@ public static class HostSteps
                     StructureDir: options.StructureDir, Force: options.Force, AllDocs: options.AllDocs), ct);
                 promptFile = prepared.PromptPath;
                 state = new(prepared.Before, null, await SnapshotAsync(repo, ct),
-                    Payload: JsonSerializer.Serialize(prepared));
+                    Payload: JsonSerializer.Serialize(prepared),
+                    AllowedPrefix: RelativePrefix(
+                        repo, Path.GetDirectoryName(prepared.Suggestion)!));
             }
             else if (step == Decompose)
             {
@@ -96,7 +110,8 @@ public static class HostSteps
                         Force: options.Force), ct);
                 promptFile = prepared.Paths.Prompt;
                 state = new("", null, await SnapshotAsync(repo, ct),
-                    Payload: JsonSerializer.Serialize(prepared));
+                    Payload: JsonSerializer.Serialize(prepared),
+                    AllowedPrefix: RelativePrefix(repo, prepared.Paths.Directory));
             }
             else
             {
@@ -108,7 +123,9 @@ public static class HostSteps
                     throw new InvalidOperationException("No source changes to explain.");
                 promptFile = prepared.PromptPath;
                 state = new("", null, await SnapshotAsync(repo, ct),
-                    Payload: JsonSerializer.Serialize(prepared));
+                    Payload: JsonSerializer.Serialize(prepared),
+                    AllowedPrefix: RelativePrefix(
+                        repo, Path.GetDirectoryName(prepared.Walkthrough)!));
             }
         }
         else if (step is Implement or Verify or Repair)
@@ -139,6 +156,8 @@ public static class HostSteps
             {
                 var prepared = await Workflow.PrepareVerifyAsync(reference.Id, workflow, ct);
                 promptFile = prepared.PromptFile;
+                await AppendBrowserSetupAsync(
+                    promptFile, prepared.McpConfigFile, ct: ct);
                 state = new(ImplementationPlan.Fingerprint(prepared.Run.TestReport), planFile, null,
                     prepared.Run.RunId);
             }
@@ -160,7 +179,9 @@ public static class HostSteps
                 ? await ImplementationPlanWorkflow.PrepareCreateAsync(reference, options, ct)
                 : await ImplementationPlanWorkflow.PrepareReviseAsync(reference, options, ct);
             promptFile = prepared.Paths.Prompt;
-            state = new(prepared.Before, null, await SnapshotAsync(repo, ct));
+            state = new(prepared.Before, null, await SnapshotAsync(repo, ct),
+                AllowedPrefix: RelativePrefix(
+                    repo, Path.GetDirectoryName(prepared.Paths.Plan)!));
         }
 
         var feature = step is Spec or Design or Build ? ReadPreparedFeature(state) : null;
@@ -198,6 +219,8 @@ public static class HostSteps
                 throw new InvalidOperationException(
                     $"Not complete: write {prepared.Paths.Flows}, {prepared.Paths.UiConventions} and {prepared.Paths.CodeMap}.");
             report.Add($"System map: {prepared.Paths.SystemDir}");
+            AddScopeWarning(report, state.Sources,
+                await EditedSourcesAsync(repo, state.Sources, state.AllowedPrefix, ct));
         }
         else if (step == Spec)
         {
@@ -205,6 +228,8 @@ public static class HostSteps
             await Discovery.CompleteSpecAsync(prepared, ct);
             report.Add($"Feature spec (Draft): {prepared.Paths.Spec}");
             report.Add($"Feature: {prepared.Paths.Slug}");
+            AddScopeWarning(report, state.Sources,
+                await EditedSourcesAsync(repo, state.Sources, state.AllowedPrefix, ct));
         }
         else if (step == Design)
         {
@@ -212,6 +237,8 @@ public static class HostSteps
             Discovery.CompleteDesign(prepared);
             report.Add($"Feature design: {prepared.Paths.Design}");
             report.Add($"Wireframe: {prepared.Paths.Wireframe}");
+            AddScopeWarning(report, state.Sources,
+                await EditedSourcesAsync(repo, state.Sources, state.AllowedPrefix, ct));
         }
         else if (step == Build)
         {
@@ -226,6 +253,8 @@ public static class HostSteps
                 throw new InvalidOperationException(
                     "Not complete: the structure docs still contain only the generated templates.");
             report.Add($"Project structure docs: {prepared.Output}");
+            AddScopeWarning(report, state.Sources,
+                await EditedSourcesAsync(repo, state.Sources, state.AllowedPrefix, ct));
         }
         else if (step == Implement)
         {
@@ -268,7 +297,8 @@ public static class HostSteps
             if (!SuggestFixWorkflow.Complete(prepared))
                 throw new InvalidOperationException($"Not complete: write {prepared.Suggestion}.");
             report.Add($"Fix suggestion: {prepared.Suggestion}");
-            AddScopeWarning(report, state.Sources, await EditedSourcesAsync(repo, state.Sources, ct));
+            AddScopeWarning(report, state.Sources,
+                await EditedSourcesAsync(repo, state.Sources, state.AllowedPrefix, ct));
         }
         else if (step == Decompose)
         {
@@ -276,7 +306,8 @@ public static class HostSteps
             var plan = await WorkItemDecompositionWorkflow.CompletePlanAsync(prepared, ct);
             report.Add($"Draft task plan: {prepared.Paths.Readme}");
             report.Add($"Tasks: {plan.Tasks.Count}; status: {plan.Status}");
-            AddScopeWarning(report, state.Sources, await EditedSourcesAsync(repo, state.Sources, ct));
+            AddScopeWarning(report, state.Sources,
+                await EditedSourcesAsync(repo, state.Sources, state.AllowedPrefix, ct));
         }
         else if (step == Walkthrough)
         {
@@ -284,7 +315,8 @@ public static class HostSteps
             if (!ChangeWalkthroughWorkflow.Complete(prepared))
                 throw new InvalidOperationException($"Not complete: write {prepared.Walkthrough}.");
             report.Add($"Change walkthrough: {prepared.Walkthrough}");
-            AddScopeWarning(report, state.Sources, await EditedSourcesAsync(repo, state.Sources, ct));
+            AddScopeWarning(report, state.Sources,
+                await EditedSourcesAsync(repo, state.Sources, state.AllowedPrefix, ct));
         }
         else
         {
@@ -293,7 +325,8 @@ public static class HostSteps
                 throw new InvalidOperationException($"Not complete: {plan.Plan} was not written or changed. Write it, then call complete_step again.");
             report.Add($"Implementation plan (Draft): {plan.Plan}");
             report.Add("Only the user may approve it, by changing the first line to 'Status: Approved'.");
-            var edited = await EditedSourcesAsync(repo, state.Sources, ct);
+            var edited = await EditedSourcesAsync(
+                repo, state.Sources, state.AllowedPrefix, ct);
             AddScopeWarning(report, state.Sources, edited);
         }
 
@@ -358,6 +391,27 @@ public static class HostSteps
         JsonSerializer.Deserialize<PreparedDiscovery>(RequiredPayload(state, "discovery"))!.Paths.Slug
         ?? throw new InvalidOperationException("Prepared discovery state has no feature name.");
 
+    private static async Task AppendBrowserSetupAsync(
+        string promptFile, string mcpConfigFile, bool includeFigma = false, CancellationToken ct = default)
+    {
+        var configPath = Path.Combine(Path.GetDirectoryName(mcpConfigFile)!, "playwright.config.json");
+        var setup = File.Exists(configPath)
+            ? BrowserSession.BuildIdeWorkspaceSnippet(configPath, "kiro", includeFigma)
+            : "Playwright config was not generated; report BLOCKED.";
+        await File.AppendAllTextAsync(promptFile, $"""
+
+            ## Browser MCP setup for the host IDE
+            The host IDE does not automatically receive the CLI's MCP configuration. Before using browser tools:
+            1. Ensure a Playwright MCP server is connected in the IDE.
+            2. If it is not configured for this run, merge the following Kiro workspace entry and reconnect that server:
+            ```json
+            {setup}
+            ```
+            3. Reconnect/restart only the browser MCP server, not the azdo-workitems server.
+            For VS Code or another IDE, call get_browser_setup with the same config context and ide "vscode" or "generic".
+            """, ct);
+    }
+
     private static string Required(string? value, string name) =>
         string.IsNullOrWhiteSpace(value)
             ? throw new ArgumentException($"{name} is required.")
@@ -379,15 +433,21 @@ public static class HostSteps
     }
 
     private static async Task<IReadOnlyList<string>> EditedSourcesAsync(
-        string repo, Dictionary<string, string>? before, CancellationToken ct)
+        string repo, Dictionary<string, string>? before, string? allowedPrefix,
+        CancellationToken ct)
     {
         if (before is null || await SnapshotAsync(repo, ct) is not { } after)
             return [];
         return before.Keys.Union(after.Keys, StringComparer.OrdinalIgnoreCase)
             .Where(file => !before.TryGetValue(file, out var hash) ||
                            hash != ImplementationPlan.Fingerprint(Path.Combine(repo, file)))
+            .Where(file => allowedPrefix is null || !file.StartsWith(
+                allowedPrefix, StringComparison.OrdinalIgnoreCase))
             .ToList();
     }
+
+    private static string RelativePrefix(string repo, string path) =>
+        Path.GetRelativePath(repo, path).Replace('\\', '/').TrimEnd('/') + "/";
 }
 
 public sealed record HostProjectOptions(

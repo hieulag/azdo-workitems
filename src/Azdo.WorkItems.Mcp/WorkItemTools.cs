@@ -200,6 +200,183 @@ public class WorkItemTools
         }
     }
 
+    [McpServerTool(Name = "get_browser_setup", Destructive = false)]
+    [Description(
+        "Return the exact Playwright MCP workspace configuration for Kiro, VS Code or another MCP IDE. "
+        + "The configuration uses the run-local browser profile/output config created by verify or discovery. "
+        + "This does not silently modify IDE settings; add the returned snippet and reconnect the browser server.")]
+    public static async Task<string> GetBrowserSetup(
+        [Description("Absolute path of the application repository.")] string repoDir,
+        [Description("IDE config format: kiro, vscode or generic.")] string ide = "kiro",
+        [Description("Verification run ID. Omit to use the latest run.")] string? runId = null,
+        [Description("Numeric work item id. Required for verification config.")] int id = 0,
+        [Description("Use the discovery prompt config instead of a work-item verification run.")] bool discovery = false,
+        [Description("Discovery feature name for a design config. Omit for explore.")] string? feature = null,
+        [Description("Include the Figma MCP server in the snippet.")] bool includeFigma = false,
+        CancellationToken ct = default)
+    {
+        try
+        {
+            var repo = Path.GetFullPath(repoDir);
+            string playwrightConfig;
+            if (discovery)
+            {
+                var dir = feature is null
+                    ? Path.Combine(repo, ".system-map", ".prompts")
+                    : Path.Combine(repo, ".features", feature, "prompts");
+                playwrightConfig = Path.Combine(dir, "playwright.config.json");
+                if (!File.Exists(playwrightConfig))
+                {
+                    Directory.CreateDirectory(dir);
+                    await File.WriteAllTextAsync(
+                        playwrightConfig,
+                        BrowserSession.BuildPlaywrightConfig(
+                            Path.Combine(dir, "playwright-output"), null, headless: false), ct);
+                }
+            }
+            else
+            {
+                if (id <= 0)
+                    throw new ArgumentException("id is required for a verification browser setup.");
+                var run = new WorkspacePaths(repo, id).ResolveRun(runId, required: true);
+                playwrightConfig = Path.Combine(run.PromptsDir, "playwright.config.json");
+                if (!File.Exists(playwrightConfig))
+                    throw new InvalidOperationException(
+                        $"Playwright config not found: {playwrightConfig}. Prepare verify or the next verification step first.");
+            }
+
+            var snippet = BrowserSession.BuildIdeWorkspaceSnippet(
+                playwrightConfig, ide, includeFigma);
+            return $"""
+                Add the following server entry to the {ide} workspace MCP configuration, merge it with existing servers, and reconnect the browser server.
+                Do not replace the azdo-workitems entry or another existing MCP server.
+                Playwright config: {playwrightConfig}
+
+                {snippet}
+                """;
+        }
+        catch (Exception ex) when (IsExpected(ex))
+        {
+            throw new McpException(ex.Message);
+        }
+    }
+
+    [McpServerTool(Name = "check_project", ReadOnly = true)]
+    [Description(
+        "Run deterministic project checks without an AI agent: structure drift, declared term symbols, "
+        + "business-flow symbols, or flows touched by a git base ref.")]
+    public static async Task<string> CheckProject(
+        [Description("check type: structure, terms, flows or touched.")] string kind,
+        [Description("Absolute path of the application repository.")] string repoDir,
+        [Description("Optional custom project-structure directory.")] string? structureDir = null,
+        [Description("Git base ref for touched flow analysis. Defaults to HEAD.")] string baseRef = "HEAD",
+        CancellationToken ct = default)
+    {
+        try
+        {
+            var repo = Path.GetFullPath(repoDir);
+            if (!Directory.Exists(repo))
+                throw new DirectoryNotFoundException($"Project directory not found: {repo}");
+            var source = await SourceSnapshot.LoadAsync(repo, ct);
+            var lines = new List<string>();
+            switch (kind.Trim().ToLowerInvariant())
+            {
+            case "structure":
+                var stale = StructureDrift.Check(repo, structureDir);
+                lines.AddRange(stale.Select(item =>
+                    $"stale  {item.Doc}: `{item.Path}` no longer exists"));
+                lines.Add($"{stale.Count} stale reference(s).");
+                break;
+            case "terms":
+                var terms = ProjectTerms.Load(repo, structureDir);
+                if (terms.Count == 0)
+                    return $"No terms declared. Expected {ProjectTerms.PathFor(repo, structureDir)}.";
+                var termChecks = ProjectTerms.Check(terms, source);
+                lines.AddRange(termChecks.Select(check =>
+                    $"{check.Resolution.Status.ToString().ToLowerInvariant(),-9} \"{check.Phrase}\" -> {check.Name}  {string.Join(", ", check.Resolution.Files.Take(3))}"));
+                var missingTerms = termChecks.Count(check =>
+                    check.Resolution.Status == SymbolStatus.Missing);
+                lines.Add($"{termChecks.Count} symbol(s), {missingTerms} missing.");
+                break;
+            case "flows":
+                var flowLoad = BusinessFlows.Load(repo, structureDir);
+                lines.AddRange(flowLoad.Errors.Select(error => $"invalid {error}"));
+                var flowProblems = flowLoad.Errors.Count;
+                foreach (var flow in flowLoad.Flows)
+                {
+                    lines.Add(flow.Id);
+                    foreach (var check in BusinessFlows.Check(flow, source))
+                    {
+                        lines.Add($"  {check.Resolution.Status.ToString().ToLowerInvariant(),-9} [{check.Step.Role}] {check.Step.Symbol ?? check.Step.File}  {string.Join(", ", check.Resolution.Files.Take(3))}");
+                        if (check.Resolution.Status == SymbolStatus.Missing)
+                            flowProblems++;
+                    }
+                }
+                lines.Add($"{flowLoad.Flows.Count} flow(s), {flowProblems} problem(s).");
+                break;
+            case "touched":
+                var touchedLoad = BusinessFlows.Load(repo, structureDir);
+                lines.AddRange(touchedLoad.Errors.Select(error => $"invalid {error}"));
+                var changed = await BusinessFlows.ChangedFilesAsync(repo, baseRef, ct);
+                var touched = BusinessFlows.Touched(touchedLoad.Flows, source, changed);
+                lines.AddRange(touched.Select(flow => $"{flow.Id}  {flow.Title}"));
+                if (touched.Count == 0)
+                    lines.Add($"No declared flow is touched by changes since {baseRef}.");
+                break;
+            default:
+                throw new ArgumentException("kind must be structure, terms, flows or touched.");
+            }
+            return string.Join(Environment.NewLine, lines);
+        }
+        catch (Exception ex) when (IsExpected(ex))
+        {
+            throw new McpException(ex.Message);
+        }
+    }
+
+    [McpServerTool(Name = "create_decomposition_tasks", Destructive = true)]
+    [Description(
+        "Create Azure DevOps child tasks from an Approved decomposition plan. Requires the user's explicit approval "
+        + "for this write operation. Validates the source, parent, project and saved receipt; safe to retry.")]
+    public static async Task<string> CreateDecompositionTasks(
+        [Description("Source work item URL or numeric id.")] string urlOrId,
+        [Description("Approved parent Story/User Story/PBI work item id.")] int parentId,
+        [Description("Absolute path of the application repository.")] string repoDir,
+        [Description("Optional organization URL override for numeric IDs.")] string? orgUrl = null,
+        [Description("Optional custom BA value applied to every created task.")] string? ba = null,
+        [Description("Optional custom DEV value applied to every created task. Also becomes Assigned To unless assignee is given.")] string? dev = null,
+        [Description("Optional custom QC value applied to every created task.")] string? qc = null,
+        [Description("Optional System.AssignedTo value applied to every created task.")] string? assignee = null,
+        CancellationToken ct = default)
+    {
+        try
+        {
+            var reference = WorkItemReference.Parse(urlOrId);
+            var extraFields = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (!string.IsNullOrWhiteSpace(ba))
+                extraFields["Custom.BA"] = ba;
+            if (!string.IsNullOrWhiteSpace(dev))
+                extraFields["Custom.DEV"] = dev;
+            if (!string.IsNullOrWhiteSpace(qc))
+                extraFields["Custom.QC"] = qc;
+            if (!string.IsNullOrWhiteSpace(assignee))
+                extraFields["System.AssignedTo"] = assignee;
+            else if (!string.IsNullOrWhiteSpace(dev))
+                extraFields["System.AssignedTo"] = dev;
+            var created = await WorkItemDecompositionWorkflow.CreateTasksAsync(
+                reference, parentId,
+                new DecompositionOptions(repoDir, "host", OrgOverride: orgUrl,
+                    ExtraFields: extraFields.Count == 0 ? null : extraFields), ct);
+            return string.Join(
+                Environment.NewLine,
+                created.Select(task => $"{task.Key}: #{task.WorkItemId} {task.Title}"));
+        }
+        catch (Exception ex) when (IsExpected(ex))
+        {
+            throw new McpException(ex.Message);
+        }
+    }
+
     // The MCP SDK hides other exception messages from the client; these are the ones the CLI prints.
     private static bool IsExpected(Exception ex) => ex is ArgumentException or InvalidOperationException
         or HttpRequestException or IOException or UnauthorizedAccessException or System.Text.Json.JsonException;

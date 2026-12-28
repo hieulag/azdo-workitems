@@ -242,6 +242,47 @@ public class WorkflowTests : IDisposable
         Assert.True(shots["browser"]!["launchOptions"]!["headless"]!.GetValue<bool>());
     }
 
+    [Theory]
+    [InlineData("kiro", "mcpServers")]
+    [InlineData("vscode", "servers")]
+    [InlineData("generic", "mcpServers")]
+    public void IdeBrowserSnippet_UsesPortableHostSchema(string ide, string rootKey)
+    {
+        var config = Path.Combine(_repo, "run", "playwright.config.json");
+        var snippet = JsonNode.Parse(BrowserSession.BuildIdeWorkspaceSnippet(config, ide))!;
+
+        Assert.NotNull(snippet[rootKey]);
+        var server = snippet[rootKey]!["azdo-playwright"]!;
+        Assert.Equal("npx", server["command"]!.GetValue<string>());
+        Assert.Contains("--config", server["args"]!.AsArray().Select(x => x!.GetValue<string>()));
+        Assert.Contains(Path.GetFullPath(config), server["args"]!.AsArray().Select(x => x!.GetValue<string>()));
+        if (ide == "vscode")
+            Assert.Equal("stdio", server["type"]!.GetValue<string>());
+        if (ide == "kiro")
+            Assert.NotNull(server["disabled"]);
+        else
+            Assert.Null(server["disabled"]);
+    }
+
+    [Fact]
+    public async Task VerifyHostPrompt_ContainsBrowserSetup()
+    {
+        var paths = new WorkspacePaths(_repo, 42);
+        Directory.CreateDirectory(paths.Root);
+        File.WriteAllText(paths.Markdown, "# task");
+        var options = new PlanOptions(_repo);
+        await HostSteps.PrepareAsync(
+            "verify", WorkItemReference.Parse("42"), options,
+            flowOptions: new WorkflowOptions(
+                _repo, "host", AppUrl: "https://localhost:5001"));
+
+        var run = paths.ResolveRun(null, required: true);
+        var prompt = File.ReadAllText(Path.Combine(run.PromptsDir, "verify.md"));
+        Assert.Contains("Browser MCP setup for the host IDE", prompt);
+        Assert.Contains("\"mcpServers\"", prompt);
+        Assert.Contains("playwright.config.json", prompt);
+    }
+
     private const string UsageJson = """
         {
           "aiCreditsStatus": "complete",

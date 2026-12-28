@@ -80,4 +80,51 @@ public static class BrowserSession
         var root = new JsonObject { ["mcpServers"] = servers };
         return root.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
     }
+
+    public static string BuildIdeMcpServerConfig(string playwrightConfigPath, bool includeFigma = false)
+    {
+        var playwright = new JsonObject
+        {
+            ["command"] = "npx",
+            ["args"] = new JsonArray("-y", "@playwright/mcp@latest", "--config", Path.GetFullPath(playwrightConfigPath)),
+            ["disabled"] = false,
+            ["autoApprove"] = new JsonArray(),
+        };
+        var servers = new JsonObject { ["azdo-playwright"] = playwright };
+        if (includeFigma)
+            servers["figma"] = new JsonObject
+            {
+                ["type"] = "http",
+                ["url"] = "https://mcp.figma.com/mcp",
+                ["disabled"] = false,
+                ["autoApprove"] = new JsonArray(),
+            };
+        return servers.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
+    }
+
+    public static string BuildIdeWorkspaceSnippet(
+        string playwrightConfigPath, string ide = "kiro", bool includeFigma = false)
+    {
+        var servers = JsonNode.Parse(BuildIdeMcpServerConfig(playwrightConfigPath, includeFigma))!;
+        var normalized = ide.Trim().ToLowerInvariant();
+        var key = normalized switch
+        {
+            "kiro" => "mcpServers",
+            "vscode" or "vs-code" or "vs code" => "servers",
+            "generic" or "claude" => "mcpServers",
+            _ => throw new ArgumentException("Unsupported IDE. Use kiro, vscode or generic."),
+        };
+        if (normalized is "vscode" or "vs-code" or "vs code" or "generic" or "claude")
+        {
+            foreach (var server in servers.AsObject().Select(item => item.Value).OfType<JsonObject>())
+            {
+                server.Remove("disabled");
+                server.Remove("autoApprove");
+                if (server["command"] is not null)
+                    server["type"] = "stdio";
+            }
+        }
+        return new JsonObject { [key] = servers }.ToJsonString(
+            new JsonSerializerOptions { WriteIndented = true });
+    }
 }

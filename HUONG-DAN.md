@@ -240,6 +240,12 @@ azdo-wi run 1234 --app-url https://localhost:5001
 MCP server có thể dùng trong VS Code, Kiro IDE và MCP client tương thích khác. Hai IDE dùng cấu trúc
 JSON khác nhau: VS Code dùng `servers`, còn Kiro dùng `mcpServers`.
 
+### Model trong MCP
+
+MCP dùng chính model đang được chọn cho cuộc chat trong IDE. Không cần và không nên truyền model cho
+MCP tool. Muốn dùng Auto, model cụ thể hoặc tiết kiệm credit thì chọn ngay trong Kiro/VS Code/Codex
+chat UI trước khi gọi tool. Copilot CLI vẫn giữ riêng mặc định Fusion/`--model` của nó.
+
 ### Cấu hình VS Code
 
 Tạo `.vscode\mcp.json` trong repo (hoặc dùng lệnh **MCP: Open User Configuration** để dùng cho mọi repo):
@@ -277,14 +283,14 @@ Mở Kiro Command Palette (`Ctrl+Shift+P`), chọn **Kiro: Open workspace MCP co
       "args": [],
       "disabled": false,
       "autoApprove": [],
-      "disabledTools": ["post_review_to_work_item"]
+      "disabledTools": ["post_review_to_work_item", "create_decomposition_tasks"]
     }
   }
 }
 ```
 
-`disabledTools` cố ý khóa tool đăng comment lúc bắt đầu. Khi đã preview và muốn đăng, bỏ
-`post_review_to_work_item` khỏi danh sách này rồi kết nối lại MCP. Để đăng cần Azure DevOps
+`disabledTools` cố ý khóa tool đăng comment và tạo Task thật lúc bắt đầu. Khi đã preview/duyệt, chỉ
+bỏ đúng tool cần dùng khỏi danh sách này rồi kết nối lại MCP. Để ghi cần Azure DevOps
 **Work Items Read & Write**; không bật `autoApprove` cho các tool.
 
 Xác thực bằng `az login` hoặc biến môi trường user `AZDO_PAT`. Nếu vừa đặt biến, đóng và mở lại Kiro
@@ -297,10 +303,15 @@ xác nhận tool có trong PATH, xem MCP Logs và khởi động lại Kiro. C�
 dùng cho Kiro IDE/CLI có thể chạy process trên máy đó. Với Kiro Web/Mobile, kiểm tra MCP server
 được chạy ở môi trường nào; không mặc định process local trên desktop sẽ khả dụng trong phiên cloud.
 
-Để test giao diện, Kiro cần có browser MCP như Playwright được cài và kết nối riêng. Hãy lưu ảnh/video
-vào thư mục Evidence trong prompt do `prepare_step verify`, `next_step` hoặc `prepare_review_run`
-trả về. Kiro không tự nhận cấu hình Playwright theo từng lượt mà CLI Copilot/Claude tạo cho `verify`;
-xem thêm lưu ý trong [flow Kiro](#prompt-run-đầy-đủ-cho-kiro).
+Để test giao diện, khi `prepare_step verify` hoặc `next_step` trả prompt, gọi
+`get_browser_setup` với `repoDir`, work item `id`, đúng `runId` và `ide: kiro`. Tool trả snippet JSON
+`mcpServers.azdo-playwright` trỏ vào đúng Playwright config của Run đó. Chỉ merge entry này vào MCP
+workspace config rồi reconnect server, không thay entry `azdo-workitems`. VS Code dùng `ide: vscode`;
+IDE khác dùng `ide: generic`. Server không tự sửa config của IDE để tránh ghi đè server sẵn có.
+
+Với discovery, `get_browser_setup` dùng `discovery: true`; truyền `includeFigma: true` nếu bước
+`design` cần đọc Figma. Prompt của `verify`, `explore`, `design` cũng nhúng trực tiếp block setup Kiro
+tương ứng để agent không bỏ quên.
 
 ### Dùng MCP trong Agent Chat
 
@@ -321,10 +332,16 @@ MCP cung cấp các tool sau; agent trong chat thực hiện từng prompt, còn
 - `complete_step(step, id, repoDir)`: kiểm tra kết quả của bước đã chuẩn bị.
 - `next_step(urlOrId, repoDir, ...)`: điều phối `implement → verify → repair tối đa một lần →
   reverify → review`; giữ cài đặt từ lần gọi đầu và không đăng comment.
+- `get_browser_setup(repoDir, ide, id?, runId?, discovery?, includeFigma?)`: trả entry Playwright MCP
+  đúng schema cho Kiro, VS Code hoặc IDE generic, không tự sửa config của IDE.
+- `check_project(kind, repoDir, structureDir?, baseRef?)`: chạy check xác định cho structure drift,
+  terms, flows hoặc flow bị ảnh hưởng; không gọi AI.
 - `prepare_review_run(id, repoDir?, allowDevData?)`: tạo thư mục và trả hướng dẫn dựng dữ liệu. Chỉ truyền `allowDevData: true` khi người dùng cho phép chỉnh dữ liệu dev dùng chung trong lượt này.
 - `build_review_package(id, repoDir?, runId?)`: tạo review local từ giải thích, báo cáo test, bằng chứng và diff.
 - `preview_review_post(urlOrId, runId, repoDir?)`: xem trước comment và danh sách đính kèm.
 - `post_review_to_work_item(urlOrId, runId, repoDir?, cleanLocal?)`: chỉ dùng sau khi bạn duyệt; chỉ bật `cleanLocal` nếu bạn muốn dọn file.
+- `create_decomposition_tasks(urlOrId, parentId, repoDir, ...)`: chỉ dùng sau khi người dùng đổi
+  decomposition plan thành `Approved`; hỗ trợ `ba`, `dev`, `qc`, `assignee` và receipt retry.
 
 Lưu ý: tool mặc định lưu theo thư mục làm việc của MCP server. Hãy truyền `outputDir`/`repoDir` với
 đường dẫn tuyệt đối của repo ứng dụng nếu không chắc MCP server đang chạy từ thư mục nào.
@@ -353,6 +370,10 @@ Các MCP tool dưới đây thay thế một phần thao tác của CLI. Dùng p
 > `allowDevData: false`. Trả lại Run ID, report path, Evidence path và toàn bộ hướng dẫn dựng dữ
 > liệu. Chưa thực hiện thao tác nào trên dữ liệu dùng chung.
 
+Sau khi agent cần browser, gọi thêm `get_browser_setup` với Run ID từ bước trước. Nếu dùng
+`prepare_step verify` hoặc `next_step`, prompt đã chứa config Kiro; `get_browser_setup` hữu ích để
+lấy lại snippet hoặc đổi sang VS Code/generic.
+
 ### `build_review_package` — tạo review local
 
 > Với work item `<id>`, repo `<repo tuyệt đối>` và Run ID `<run-id>`, kiểm tra `summary.md`,
@@ -378,9 +399,9 @@ Gọi cùng phần chuẩn bị của CLI:
 > `<repo tuyệt đối>`. Làm đúng prompt trả về rồi gọi `complete_step`.
 
 `complete_step` kiểm tra `tasks.json`, `source-review.md`, dependencies và trạng thái `Draft`, rồi tạo
-`tasks.md`. Thao tác tạo Task thật (`azdo-wi decompose --parent ... --create`) vẫn phải chạy qua CLI
-sau khi người dùng đổi plan thành `Approved`; MCP cố ý không thực hiện thao tác Azure DevOps có quyền
-ghi này.
+`tasks.md`. Sau khi người dùng đổi plan thành `Approved`, mở
+`create_decomposition_tasks` và gọi riêng tool này với parent ID; tool kiểm tra plan, project/parent,
+ghi receipt để retry an toàn và hỗ trợ `ba`, `dev`, `qc`, `assignee`.
 
 ### `suggest-fix` — đề xuất hướng sửa
 
@@ -448,9 +469,9 @@ nằm trong `.workitems/local/walkthrough/`.
 
 ### `terms`, `flows`, `usage` và `login`
 
-Các lệnh này không có MCP tool tương ứng. `terms`/`flows` cần validator của CLI; `usage` đọc số liệu
-Copilot CLI, không đo credits Kiro; `login` mở Edge profile của CLI, không đăng nhập browser MCP của
-Kiro. Chạy CLI tương ứng nếu cần đúng chức năng. Kiro có thể đăng nhập riêng trong browser do Kiro
+`terms check`, `flows check/touched` và `structure --check` có thể gọi qua `check_project`, cùng
+validator xác định của Core. `usage` vẫn đọc số liệu Copilot CLI, không đo credits Kiro; `login` mở
+Edge profile của CLI, không đăng nhập browser MCP của Kiro. Kiro đăng nhập riêng trong browser do
 Playwright MCP điều khiển.
 
 ### `explore` → `spec` → `design` → `build`
@@ -510,10 +531,21 @@ code/shell/browser. Với Kiro cần cấu hình browser MCP riêng. Tool không
 | `verify`, `repair` | `prepare_step` + `complete_step` dùng prompt và kiểm tra kết quả của CLI. |
 | `run`, `review` | `next_step` giữ state và dùng cùng policy implement/verify/repair/review với CLI. |
 | `post` | Có `post_review_to_work_item`; vẫn phải preview và được bạn duyệt trước. |
-| `structure`, `decompose`, `suggest-fix`, `walkthrough` | Có qua `prepare_step` + `complete_step`, dùng cùng prompt và validation với CLI. `decompose --create` vẫn chỉ dùng CLI. |
-| `structure --check` | Chưa có MCP tool; hiện dùng CLI để kiểm tra tài liệu lạc tham chiếu. |
+| `structure`, `decompose`, `suggest-fix`, `walkthrough` | Có qua `prepare_step` + `complete_step`; tạo Task thật dùng `create_decomposition_tasks` sau duyệt. |
+| `structure --check`, `terms check`, `flows check/touched` | Có qua `check_project`. |
 | `explore`, `spec`, `design`, `build` | Có qua `prepare_step` + `complete_step`, dùng `feature` và state riêng dưới `.features`. |
-| `terms`, `flows`, `usage`, `login` | Không có tool MCP tương ứng. Dùng CLI để validate terms/flows, xem usage Copilot hoặc đăng nhập Edge profile của CLI. |
+| `usage`, `login` | MCP dùng credit/model của host IDE và browser login của host; không có số liệu Copilot CLI tương đương. |
+
+### Những khác biệt không thể xóa hoàn toàn
+
+- IDE kiểm soát model, credit và usage. MCP dùng model của cuộc chat hiện tại và
+  không thể biết model thực tế hoặc số credit riêng của
+  Kiro/Codex/VS Code như Copilot CLI cung cấp qua `--usage-output-file`.
+- CLI chạy agent với whitelist tool và thư mục ghi. MCP không khóa được permission model của IDE;
+  `complete_step` chỉ kiểm tra output và báo file ngoài scope sau khi agent đã sửa.
+- MCP không tự reconnect Playwright/Figma trong IDE. `get_browser_setup` tạo đúng snippet và prompt
+  nhắc reconnect, nhưng vòng đời MCP server vẫn thuộc host IDE.
+- `login` của CLI là Edge profile riêng; trong Kiro dùng đăng nhập MFA của chính browser MCP.
 
 ## 6. Flow đầy đủ bằng CLI: get → implement → verify → review → post
 
