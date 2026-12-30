@@ -17,6 +17,7 @@ Two front ends share one core:
 - [CLI workflows](#cli)
 - [Connect VS Code or Kiro through MCP](#mcp-integration-vs-code-and-kiro)
 - [Vietnamese setup guide and prompt cookbook](./HUONG-DAN.md)
+- [Changelog](./CHANGELOG.md) - add a section for every version bump
 
 ## Authentication
 
@@ -300,6 +301,9 @@ In Kiro, open the Command Palette and choose **Kiro: Open workspace MCP config (
     "azdo-workitems": {
       "command": "azdo-wi-mcp",
       "args": [],
+      "env": {
+        "AZDO_ORG_URL": "https://dev.azure.com/myorg"
+      },
       "disabled": false,
       "autoApprove": [],
       "disabledTools": ["post_review_to_work_item", "create_decomposition_tasks"]
@@ -313,12 +317,19 @@ the PAT in the MCP JSON or commit it. Restart Kiro after changing environment va
 the Azure DevOps write tools disabled until you are ready; then remove only the reviewed tool from
 `disabledTools` and reconnect the server. `autoApprove` is intentionally empty.
 
-For browser verification, call `get_browser_setup(repoDir, id, runId, ide)` after preparing `verify`
-or when `next_step` returns a verify prompt. It returns the exact Kiro (`mcpServers`) or VS Code
-(`servers`) workspace entry pointing at that run's Playwright profile and evidence paths. Merge only
-that server entry into the IDE config and reconnect the `azdo-playwright` server. The tool never
-silently replaces the host IDE's configuration. Discovery `explore/design` prompts include the same
-setup block; use `discovery: true` for a stable system-map browser config.
+Put the other settings in the server's `env` block (Kiro and VS Code) instead of machine variables,
+then reconnect: `AZDO_ORG_URL` (needed for bare work item ids), `AZDO_MCP_LOG_DIR`, and
+`AZDO_BROWSER_PROFILE` (applied only when the Playwright config file is first generated). The `env`
+block affects the MCP server only; the CLI still reads machine environment variables.
+
+Browser verification uses one stable repository config:
+`<repo>\.workitems\browser\playwright.config.json`. Configure `azdo-playwright` once with
+`get_browser_setup(repoDir, ide)` and reconnect it. The path does not change between work items or
+verification runs, so normal reruns require no JSON edits. The server stages new videos under
+`.workitems\browser\artifacts\videos` and moves only the current run's video files into that run's
+evidence directory when the host calls `complete_step`/`next_step`. The tool never silently replaces
+the host IDE's configuration. Reconnect only after first setup or a browser/profile/headless option
+change.
 
 ### MCP tools and full-flow prompt
 
@@ -334,6 +345,10 @@ Available tools: `get_work_item(urlOrId, outputDir?)`, `list_my_work_items(proje
 `preview_review_post(urlOrId, runId, repoDir?)`, and
 `post_review_to_work_item(urlOrId, runId, repoDir?, cleanLocal?)`, plus the approval-gated
 `create_decomposition_tasks(urlOrId, parentId, repoDir, ...)`.
+
+Every tool call is logged to `%LOCALAPPDATA%\AzdoTool\logs\mcp-<yyyyMMdd>.log` (arguments, duration,
+stack trace; kept 14 days; override the folder with `AZDO_MCP_LOG_DIR`). A failed call returns the
+real error message to the IDE.
 
 `prepare_step` and `complete_step` cover `suggest-implement`, `suggest-revise`, `implement`, `verify`,
 `repair`, `structure`, `decompose`, `suggest-fix`, `walkthrough`, `explore`, `spec`, `design` and

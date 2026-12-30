@@ -17,6 +17,51 @@ public static class BrowserSession
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "AzdoTool", "browser-profile");
 
+    public static string IdeDirectory(string repoDir) =>
+        Path.Combine(Path.GetFullPath(repoDir), ".workitems", "browser");
+
+    public static string IdeConfig(string repoDir) =>
+        Path.Combine(IdeDirectory(repoDir), "playwright.config.json");
+
+    public static string IdeOutput(string repoDir) =>
+        Path.Combine(IdeDirectory(repoDir), "artifacts");
+
+    public static string IdeVideos(string repoDir) =>
+        Path.Combine(IdeOutput(repoDir), "videos");
+
+    public static async Task<string> EnsureIdeConfigAsync(
+        string repoDir, bool headless = false, CancellationToken ct = default)
+    {
+        var configPath = IdeConfig(repoDir);
+        Directory.CreateDirectory(IdeOutput(repoDir));
+        Directory.CreateDirectory(IdeVideos(repoDir));
+        if (!File.Exists(configPath))
+            await File.WriteAllTextAsync(
+                configPath, BuildPlaywrightConfig(IdeOutput(repoDir), IdeVideos(repoDir), headless), ct);
+        return configPath;
+    }
+
+    public static IReadOnlyList<string> CollectIdeVideos(WorkspacePaths run)
+    {
+        var source = IdeVideos(run.RepoDir);
+        if (!Directory.Exists(source))
+            return [];
+        Directory.CreateDirectory(run.Videos);
+        var moved = new List<string>();
+        var runStarted = Directory.GetCreationTimeUtc(run.RunDir).AddSeconds(-5);
+        foreach (var video in Directory.EnumerateFiles(source, "*.webm", SearchOption.TopDirectoryOnly)
+                     .Where(file => File.GetLastWriteTimeUtc(file) >= runStarted)
+                     .Order(StringComparer.Ordinal))
+        {
+            var target = Path.Combine(run.Videos, Path.GetFileName(video));
+            if (File.Exists(target))
+                target = Path.Combine(run.Videos, $"{Guid.NewGuid():N}-{Path.GetFileName(video)}");
+            File.Move(video, target);
+            moved.Add(target);
+        }
+        return moved;
+    }
+
     public static string BuildPlaywrightConfig(WorkspacePaths paths, EvidenceMode mode, bool headless) =>
         BuildPlaywrightConfig(paths.Evidence, mode == EvidenceMode.Screenshot ? null : paths.Videos, headless);
 

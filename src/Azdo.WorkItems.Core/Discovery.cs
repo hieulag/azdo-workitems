@@ -75,7 +75,9 @@ public static class Discovery
         Directory.CreateDirectory(paths.SystemPrompts);
         await File.WriteAllTextAsync(promptFile,
             DiscoveryPrompts.Explore(paths, o.AppUrl, o.Scope, o.Language), ct);
-        await PrepareBrowserConfigAsync(paths.SystemPrompts, paths.RepoDir, o, includeFigma: false, ct);
+        await PrepareBrowserConfigAsync(
+            paths.SystemPrompts, paths.RepoDir, o, includeFigma: false, ct,
+            AgentRunner.ResolveAgent(o.Agent));
         return new("explore", paths, promptFile, "");
     }
 
@@ -103,7 +105,7 @@ public static class Discovery
         await File.WriteAllTextAsync(
             promptFile, DiscoveryPrompts.Design(paths, o.AppUrl, o.Figma, o.Language), ct);
         await PrepareBrowserConfigAsync(paths.PromptsDir, paths.RepoDir, o,
-            !string.IsNullOrWhiteSpace(o.Figma), ct);
+            !string.IsNullOrWhiteSpace(o.Figma), ct, AgentRunner.ResolveAgent(o.Agent));
         return new("design", paths, promptFile, ImplementationPlan.Fingerprint(paths.Design));
     }
 
@@ -182,6 +184,8 @@ public static class Discovery
         string promptsDir, string repoDir, DiscoveryOptions o, bool includeFigma, CancellationToken ct,
         string agent = "copilot")
     {
+        if (agent.Equals("host", StringComparison.OrdinalIgnoreCase))
+            return await BrowserSession.EnsureIdeConfigAsync(repoDir, o.Headless, ct);
         Directory.CreateDirectory(BrowserSession.ProfileDir);
         var output = Path.Combine(promptsDir, "playwright-output");
         Directory.CreateDirectory(output);

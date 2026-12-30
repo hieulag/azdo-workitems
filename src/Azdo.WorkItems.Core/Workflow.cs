@@ -69,7 +69,18 @@ public static class Workflow
         var prepared = await PrepareVerifyAsync(id, o, ct);
         var command = AgentRunner.Build(AgentRunner.ResolveAgent(o.Agent), prepared.PromptFile,
             prepared.McpConfigFile, o.Model, o.UsageOutputFile);
-        var exitCode = await AgentRunner.RunAsync(command, o.RepoDir, ct);
+        VerifyTimeline.Mark("prompt-prepared, agent starting");
+        int exitCode;
+        try
+        {
+            exitCode = await AgentRunner.RunAsync(command, o.RepoDir, ct);
+            VerifyTimeline.Mark("agent-exited");
+        }
+        finally
+        {
+            VerifyTimeline.Complete(prepared.Run);
+        }
+
         if (exitCode != 0)
             return exitCode;
         return CompleteVerify(prepared.Run) ? 0 : 1;
@@ -89,10 +100,14 @@ public static class Workflow
         Directory.CreateDirectory(paths.Videos);
         Directory.CreateDirectory(BrowserSession.ProfileDir);
         var agent = AgentRunner.ResolveAgent(o.Agent);
-        var playwrightConfig = Path.Combine(paths.PromptsDir, "playwright.config.json");
+        var playwrightConfig = agent.Equals("host", StringComparison.OrdinalIgnoreCase)
+            ? await BrowserSession.EnsureIdeConfigAsync(paths.RepoDir, o.Headless, ct)
+            : Path.Combine(paths.PromptsDir, "playwright.config.json");
         var mcpConfig = Path.Combine(paths.PromptsDir, "mcp.json");
         Directory.CreateDirectory(paths.PromptsDir);
-        await File.WriteAllTextAsync(playwrightConfig, BrowserSession.BuildPlaywrightConfig(paths, o.Mode, o.Headless), ct);
+        if (!agent.Equals("host", StringComparison.OrdinalIgnoreCase))
+            await File.WriteAllTextAsync(
+                playwrightConfig, BrowserSession.BuildPlaywrightConfig(paths, o.Mode, o.Headless), ct);
         await File.WriteAllTextAsync(mcpConfig,
             BrowserSession.BuildMcpConfig(playwrightConfig,
                 agent.Equals("copilot", StringComparison.OrdinalIgnoreCase)), ct);

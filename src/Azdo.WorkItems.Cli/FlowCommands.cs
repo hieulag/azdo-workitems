@@ -67,6 +67,7 @@ internal static class FlowCommands
                     throw new InvalidOperationException($"{paths.Markdown} not found. Run 'azdo-wi get' first.");
                 routingMarkdown = File.ReadAllText(paths.Markdown);
                 modelTiers = await CopilotModelDiscovery.ResolveAsync();
+                VerifyTimeline.Mark("copilot-model-discovery-done");
                 router = new ModelRouter(modelTiers.Economy, modelTiers.Standard);
                 Console.Error.WriteLine($"Copilot model tiers ({modelTiers.Basis}): economy={modelTiers.Economy}, standard={modelTiers.Standard}");
                 var assessFix = command is not ("verify" or "repair") && router.Route("fix", routingMarkdown, o.StartCommand).CanAssess;
@@ -86,6 +87,7 @@ internal static class FlowCommands
                     {
                         Console.Error.WriteLine($"Warning: assessment failed; using local model selection. {ex.Message}");
                     }
+                    VerifyTimeline.Mark("model-assessment-done");
                 }
             }
             var route = router!.Route(name, routingMarkdown, o.StartCommand);
@@ -128,6 +130,7 @@ internal static class FlowCommands
             if (string.IsNullOrWhiteSpace(o.AppUrl))
                 throw new ArgumentException("--app-url is required to verify in the browser.");
             verification = paths.CreateRun();
+            VerifyTimeline.Begin();
             Console.Error.WriteLine($"Verification run: {verification.RunId}");
             Console.Error.WriteLine($"Test report: {verification.TestReport}");
             return AgentStep(step, stepOptions => Workflow.VerifyAsync(

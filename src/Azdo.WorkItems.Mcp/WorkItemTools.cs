@@ -208,8 +208,8 @@ public class WorkItemTools
     public static async Task<string> GetBrowserSetup(
         [Description("Absolute path of the application repository.")] string repoDir,
         [Description("IDE config format: kiro, vscode or generic.")] string ide = "kiro",
-        [Description("Verification run ID. Omit to use the latest run.")] string? runId = null,
-        [Description("Numeric work item id. Required for verification config.")] int id = 0,
+        [Description("Optional verification run ID, retained for backward compatibility. The setup path is stable across runs.")] string? runId = null,
+        [Description("Optional work item id, retained for backward compatibility. The setup path is stable across runs.")] int id = 0,
         [Description("Use the discovery prompt config instead of a work-item verification run.")] bool discovery = false,
         [Description("Discovery feature name for a design config. Omit for explore.")] string? feature = null,
         [Description("Include the Figma MCP server in the snippet.")] bool includeFigma = false,
@@ -218,39 +218,19 @@ public class WorkItemTools
         try
         {
             var repo = Path.GetFullPath(repoDir);
-            string playwrightConfig;
-            if (discovery)
-            {
-                var dir = feature is null
-                    ? Path.Combine(repo, ".system-map", ".prompts")
-                    : Path.Combine(repo, ".features", feature, "prompts");
-                playwrightConfig = Path.Combine(dir, "playwright.config.json");
-                if (!File.Exists(playwrightConfig))
-                {
-                    Directory.CreateDirectory(dir);
-                    await File.WriteAllTextAsync(
-                        playwrightConfig,
-                        BrowserSession.BuildPlaywrightConfig(
-                            Path.Combine(dir, "playwright-output"), null, headless: false), ct);
-                }
-            }
-            else
-            {
-                if (id <= 0)
-                    throw new ArgumentException("id is required for a verification browser setup.");
-                var run = new WorkspacePaths(repo, id).ResolveRun(runId, required: true);
-                playwrightConfig = Path.Combine(run.PromptsDir, "playwright.config.json");
-                if (!File.Exists(playwrightConfig))
-                    throw new InvalidOperationException(
-                        $"Playwright config not found: {playwrightConfig}. Prepare verify or the next verification step first.");
-            }
+            var playwrightConfig = await BrowserSession.EnsureIdeConfigAsync(repo, headless: false, ct);
+            _ = id;
+            _ = runId;
+            _ = discovery;
+            _ = feature;
 
             var snippet = BrowserSession.BuildIdeWorkspaceSnippet(
                 playwrightConfig, ide, includeFigma);
             return $"""
-                Add the following server entry to the {ide} workspace MCP configuration, merge it with existing servers, and reconnect the browser server.
+                Add the following server entry to the {ide} workspace MCP configuration once, merge it with existing servers, and reconnect the browser server.
                 Do not replace the azdo-workitems entry or another existing MCP server.
-                Playwright config: {playwrightConfig}
+                Stable Playwright config: {playwrightConfig}
+                This path does not change between work items or verification runs. Reconnect only after first setup or browser-option changes.
 
                 {snippet}
                 """;

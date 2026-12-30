@@ -281,6 +281,9 @@ Mở Kiro Command Palette (`Ctrl+Shift+P`), chọn **Kiro: Open workspace MCP co
     "azdo-workitems": {
       "command": "azdo-wi-mcp",
       "args": [],
+      "env": {
+        "AZDO_ORG_URL": "https://bitank.visualstudio.com"
+      },
       "disabled": false,
       "autoApprove": [],
       "disabledTools": ["post_review_to_work_item", "create_decomposition_tasks"]
@@ -295,23 +298,33 @@ bỏ đúng tool cần dùng khỏi danh sách này rồi kết nối lại MCP.
 
 Xác thực bằng `az login` hoặc biến môi trường user `AZDO_PAT`. Nếu vừa đặt biến, đóng và mở lại Kiro
 để tiến trình MCP nhận biến mới. Không ghi PAT vào JSON, prompt, source control hoặc file trong repo.
-Có thể thêm `AZDO_ORG_URL` vào biến môi trường nếu dùng ID trần hoặc `list_my_work_items`; URL work
-item đầy đủ thường đã bao gồm organization.
+
+Mọi thiết lập khác đặt trong `env` của server, không cần `setx` (VS Code cũng dùng khóa `env`).
+Sửa xong thì reconnect server:
+
+| Biến | Ý nghĩa |
+| --- | --- |
+| `AZDO_ORG_URL` | Organization mặc định, cần khi dùng id trần hoặc `list_my_work_items` |
+| `AZDO_MCP_LOG_DIR` | Thư mục log của MCP |
+| `AZDO_BROWSER_PROFILE` | Profile trình duyệt dùng khi verify. Chỉ áp dụng lúc file Playwright config được sinh ra |
+
+`env` trong `mcp.json` chỉ áp dụng cho MCP. CLI `azdo-wi` vẫn đọc biến môi trường của máy.
 
 Kiểm tra server trong MCP panel của Kiro. Nếu không khởi động, chạy `azdo-wi-mcp` từ terminal mới để
 xác nhận tool có trong PATH, xem MCP Logs và khởi động lại Kiro. Cấu hình MCP local dạng stdio này
 dùng cho Kiro IDE/CLI có thể chạy process trên máy đó. Với Kiro Web/Mobile, kiểm tra MCP server
 được chạy ở môi trường nào; không mặc định process local trên desktop sẽ khả dụng trong phiên cloud.
 
-Để test giao diện, khi `prepare_step verify` hoặc `next_step` trả prompt, gọi
-`get_browser_setup` với `repoDir`, work item `id`, đúng `runId` và `ide: kiro`. Tool trả snippet JSON
-`mcpServers.azdo-playwright` trỏ vào đúng Playwright config của Run đó. Chỉ merge entry này vào MCP
-workspace config rồi reconnect server, không thay entry `azdo-workitems`. VS Code dùng `ide: vscode`;
-IDE khác dùng `ide: generic`. Server không tự sửa config của IDE để tránh ghi đè server sẵn có.
+Để test giao diện, gọi `get_browser_setup` **một lần cho mỗi repo** với `repoDir` và `ide: kiro`.
+Tool trả `mcpServers.azdo-playwright` trỏ vào config cố định:
+`<repo>\.workitems\browser\playwright.config.json`. Đường dẫn này không đổi theo task hoặc Run ID.
+Merge entry vào MCP workspace config và reconnect một lần; các lần verify sau không sửa JSON. VS Code
+dùng `ide: vscode`; IDE khác dùng `ide: generic`. Server không tự sửa config của IDE để tránh ghi đè server sẵn có.
 
-Với discovery, `get_browser_setup` dùng `discovery: true`; truyền `includeFigma: true` nếu bước
-`design` cần đọc Figma. Prompt của `verify`, `explore`, `design` cũng nhúng trực tiếp block setup Kiro
-tương ứng để agent không bỏ quên.
+Tool dùng vùng staging ổn định cho video rồi chuyển video của run hiện tại vào đúng thư mục Evidence
+khi `complete_step`/`next_step` hoàn tất verify. Với Figma thêm `includeFigma: true` khi cần. Prompt
+`verify`, `explore`, `design` nhúng block setup một lần nhưng sẽ không yêu cầu reconnect nếu path đã
+được cấu hình.
 
 ### Dùng MCP trong Agent Chat
 
@@ -332,8 +345,8 @@ MCP cung cấp các tool sau; agent trong chat thực hiện từng prompt, còn
 - `complete_step(step, id, repoDir)`: kiểm tra kết quả của bước đã chuẩn bị.
 - `next_step(urlOrId, repoDir, ...)`: điều phối `implement → verify → repair tối đa một lần →
   reverify → review`; giữ cài đặt từ lần gọi đầu và không đăng comment.
-- `get_browser_setup(repoDir, ide, id?, runId?, discovery?, includeFigma?)`: trả entry Playwright MCP
-  đúng schema cho Kiro, VS Code hoặc IDE generic, không tự sửa config của IDE.
+- `get_browser_setup(repoDir, ide, ..., includeFigma?)`: trả entry Playwright MCP dùng config cố định
+  theo repo. Các tham số run/discovery cũ được giữ tương thích nhưng không đổi config path.
 - `check_project(kind, repoDir, structureDir?, baseRef?)`: chạy check xác định cho structure drift,
   terms, flows hoặc flow bị ảnh hưởng; không gọi AI.
 - `prepare_review_run(id, repoDir?, allowDevData?)`: tạo thư mục và trả hướng dẫn dựng dữ liệu. Chỉ truyền `allowDevData: true` khi người dùng cho phép chỉnh dữ liệu dev dùng chung trong lượt này.
@@ -370,9 +383,9 @@ Các MCP tool dưới đây thay thế một phần thao tác của CLI. Dùng p
 > `allowDevData: false`. Trả lại Run ID, report path, Evidence path và toàn bộ hướng dẫn dựng dữ
 > liệu. Chưa thực hiện thao tác nào trên dữ liệu dùng chung.
 
-Sau khi agent cần browser, gọi thêm `get_browser_setup` với Run ID từ bước trước. Nếu dùng
-`prepare_step verify` hoặc `next_step`, prompt đã chứa config Kiro; `get_browser_setup` hữu ích để
-lấy lại snippet hoặc đổi sang VS Code/generic.
+Sau khi cấu hình `azdo-playwright` lần đầu, không gọi lại hay chỉnh Run ID cho từng verify. Khi dùng
+`prepare_step verify` hoặc `next_step`, prompt nhắc kiểm tra config cố định; `get_browser_setup` chỉ
+cần khi thiết lập repo mới, mất config hoặc đổi IDE.
 
 ### `build_review_package` — tạo review local
 
@@ -543,8 +556,8 @@ code/shell/browser. Với Kiro cần cấu hình browser MCP riêng. Tool không
   Kiro/Codex/VS Code như Copilot CLI cung cấp qua `--usage-output-file`.
 - CLI chạy agent với whitelist tool và thư mục ghi. MCP không khóa được permission model của IDE;
   `complete_step` chỉ kiểm tra output và báo file ngoài scope sau khi agent đã sửa.
-- MCP không tự reconnect Playwright/Figma trong IDE. `get_browser_setup` tạo đúng snippet và prompt
-  nhắc reconnect, nhưng vòng đời MCP server vẫn thuộc host IDE.
+- MCP không tự reconnect Playwright/Figma trong IDE. `get_browser_setup` tạo snippet một lần cho repo;
+  sau đó không cần reconnect từng Run. Vòng đời MCP server vẫn thuộc host IDE.
 - `login` của CLI là Edge profile riêng; trong Kiro dùng đăng nhập MFA của chính browser MCP.
 
 ## 6. Flow đầy đủ bằng CLI: get → implement → verify → review → post
@@ -653,6 +666,7 @@ Chạy lần lượt:
 | `No authentication information found` ngay sau `== verify ==` hoặc `== fix ==` | Copilot CLI chưa xác thực GitHub. Mở `copilot`, nhập `/login`, rồi chạy lại lệnh `azdo-wi` từ repo đích. Không cần chạy lại `azdo-wi login` để sửa lỗi này. |
 | `could not be converted to System.DateTimeOffset. Path: $.timestamp` ngay sau `== fix ==` hoặc `== verify ==` | Có thể bản GitHub Copilot CLI đang chạy không tương thích với SDK dùng để lấy danh sách model. Trong CMD, chạy `where copilot` và `copilot --version`; bản 1.0.115 đã được kiểm tra với `azdo-wi` 1.7.0. Cập nhật GitHub Copilot CLI, mở terminal mới và kiểm tra lại phiên bản. Có thể dùng `--model default` để bỏ qua bước lấy danh sách model; cờ này cũng tắt đánh giá AI. |
 | Kiro/VS Code không thấy tool MCP | Kiểm tra `azdo-wi-mcp` chạy được trong terminal mới, kiểm tra đúng khóa `mcpServers` (Kiro) hoặc `servers` (VS Code), xem MCP Logs và khởi động lại IDE |
+| Tool MCP báo lỗi | Đọc message trả về, chi tiết nằm ở `%LOCALAPPDATA%\AzdoTool\logs\mcp-<yyyyMMdd>.log` (tham số, thời gian, stack trace; giữ 14 ngày; đổi thư mục bằng `AZDO_MCP_LOG_DIR`) |
 | Ảnh không hiện | Mở file `.md` đúng vị trí, ảnh nằm trong thư mục cùng tên id cạnh file `.md` |
 
 ## 8. Giới hạn hiện tại

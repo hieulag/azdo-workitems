@@ -68,7 +68,7 @@ public static class HostSteps
             promptFile = prepared.PromptFile;
             if (step is Explore or Design)
                 await AppendBrowserSetupAsync(
-                    promptFile, Path.Combine(Path.GetDirectoryName(promptFile)!, "mcp.json"),
+                    promptFile, BrowserSession.IdeConfig(repo),
                     step == Design && !string.IsNullOrWhiteSpace(projectOptions?.Figma), ct);
             state = new("", null, await SnapshotAsync(repo, ct),
                 Payload: JsonSerializer.Serialize(prepared),
@@ -157,7 +157,7 @@ public static class HostSteps
                 var prepared = await Workflow.PrepareVerifyAsync(reference.Id, workflow, ct);
                 promptFile = prepared.PromptFile;
                 await AppendBrowserSetupAsync(
-                    promptFile, prepared.McpConfigFile, ct: ct);
+                    promptFile, BrowserSession.IdeConfig(repo), ct: ct);
                 state = new(ImplementationPlan.Fingerprint(prepared.Run.TestReport), planFile, null,
                     prepared.Run.RunId);
             }
@@ -277,6 +277,9 @@ public static class HostSteps
                     $"Not complete: write {run.TestReport} with Result: PASS, FAIL or BLOCKED.");
             report.Add($"Verification {result}: {run.TestReport}");
             report.Add($"Run ID: {run.RunId}");
+            var videos = BrowserSession.CollectIdeVideos(run);
+            if (videos.Count > 0)
+                report.Add($"Moved {videos.Count} browser video(s) into: {run.Videos}");
         }
         else if (step == Repair)
         {
@@ -392,9 +395,8 @@ public static class HostSteps
         ?? throw new InvalidOperationException("Prepared discovery state has no feature name.");
 
     private static async Task AppendBrowserSetupAsync(
-        string promptFile, string mcpConfigFile, bool includeFigma = false, CancellationToken ct = default)
+        string promptFile, string configPath, bool includeFigma = false, CancellationToken ct = default)
     {
-        var configPath = Path.Combine(Path.GetDirectoryName(mcpConfigFile)!, "playwright.config.json");
         var setup = File.Exists(configPath)
             ? BrowserSession.BuildIdeWorkspaceSnippet(configPath, "kiro", includeFigma)
             : "Playwright config was not generated; report BLOCKED.";
@@ -403,11 +405,13 @@ public static class HostSteps
             ## Browser MCP setup for the host IDE
             The host IDE does not automatically receive the CLI's MCP configuration. Before using browser tools:
             1. Ensure a Playwright MCP server is connected in the IDE.
-            2. If it is not configured for this run, merge the following Kiro workspace entry and reconnect that server:
+            2. Configure this once for the repository by merging the following Kiro workspace entry, then reconnect the server:
             ```json
             {setup}
             ```
-            3. Reconnect/restart only the browser MCP server, not the azdo-workitems server.
+            3. Keep this config path unchanged for later runs. If this server is already connected to the same path, do nothing.
+               Reconnect it only after initial setup or after changing headless/browser/profile options.
+               Do not reconnect for every verification run.
             For VS Code or another IDE, call get_browser_setup with the same config context and ide "vscode" or "generic".
             """, ct);
     }

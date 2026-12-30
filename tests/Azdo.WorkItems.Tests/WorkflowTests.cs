@@ -280,7 +280,27 @@ public class WorkflowTests : IDisposable
         var prompt = File.ReadAllText(Path.Combine(run.PromptsDir, "verify.md"));
         Assert.Contains("Browser MCP setup for the host IDE", prompt);
         Assert.Contains("\"mcpServers\"", prompt);
-        Assert.Contains("playwright.config.json", prompt);
+        Assert.Contains(BrowserSession.IdeConfig(_repo), prompt.Replace("\\\\", "\\"));
+        Assert.DoesNotContain(run.PromptsDir, prompt.Replace("\\\\", "\\"));
+    }
+
+    [Fact]
+    public void IdeVideoStaging_MovesOnlyCurrentRunVideo()
+    {
+        var run = new WorkspacePaths(_repo, 42).CreateRun();
+        Directory.CreateDirectory(BrowserSession.IdeVideos(_repo));
+        var old = Path.Combine(BrowserSession.IdeVideos(_repo), "old.webm");
+        var current = Path.Combine(BrowserSession.IdeVideos(_repo), "current.webm");
+        File.WriteAllText(old, "old");
+        File.WriteAllText(current, "current");
+        File.SetLastWriteTimeUtc(old, DateTime.UtcNow.AddMinutes(-10));
+        File.SetLastWriteTimeUtc(current, DateTime.UtcNow);
+
+        var moved = BrowserSession.CollectIdeVideos(run);
+
+        Assert.Single(moved);
+        Assert.True(File.Exists(old));
+        Assert.True(File.Exists(Path.Combine(run.Videos, "current.webm")));
     }
 
     private const string UsageJson = """
